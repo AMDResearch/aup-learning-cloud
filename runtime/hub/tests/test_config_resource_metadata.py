@@ -60,6 +60,26 @@ def test_accelerator_gpu_counts_are_optional_and_preserved():
     assert config.AcceleratorOverride(gpuCounts=[1, 2, 4]).gpuCounts == [1, 2, 4]
 
 
+def test_default_values_limit_multi_gpu_to_multi_gpu_users():
+    values = config.yaml.safe_load((ROOT.parent / "values.yaml").read_text(encoding="utf-8"))
+    custom = values["custom"]
+    parsed = ParsedConfig.from_dicts(
+        resources=custom["resources"],
+        accelerators=custom["accelerators"],
+        teams=custom["teams"],
+    )
+
+    metadata = parsed.resources.metadata
+    assert all(override.gpuCounts is None for override in metadata["code-gpu"].acceleratorOverrides.values())
+    assert metadata["code-gpu-multi"].acceleratorOverrides["r9700"].gpuCounts == [1, 2, 4]
+    assert "code-gpu-multi" in parsed.resources.images
+    assert "code-gpu-multi" in parsed.resources.requirements
+
+    mapping = parsed.teams.mapping
+    assert [team for team, resources in mapping.items() if "code-gpu-multi" in resources] == ["multi-gpu-users"]
+    assert set(mapping["native-users"]) <= set(mapping["multi-gpu-users"])
+
+
 ProviderFlags = tuple[bool, bool, bool, bool]
 AUTH_FLAG_NAMES = ("autoLogin", "dummy", "native", "github")
 VALID_CANONICAL_AUTH = (
