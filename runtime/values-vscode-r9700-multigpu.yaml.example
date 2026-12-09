@@ -1,0 +1,12 @@
+# Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+# Merge after runtime/values.yaml and the site's existing values overlay.
+# This limits the VSCode GPU picker to R9700 and offers 1, 2, or 4 GPUs.
+custom:
+  resources:
+    metadata:
+      code-gpu:
+        acceleratorKeys: [r9700]
+        acceleratorOverrides:
+          r9700:
+            gpuCounts: [1, 2, 4]

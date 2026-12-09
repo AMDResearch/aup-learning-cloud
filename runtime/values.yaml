@@ -412,6 +412,8 @@ custom:
             image: "ghcr.io/amdresearch/auplc-code-gpu:latest-gfx120x"
           r9700:
             image: "ghcr.io/amdresearch/auplc-code-gpu:latest-gfx120x"
+            # Allowed GPU counts on a single node for VSCode Server.
+            gpuCounts: [1, 2, 4]
           9600gre:
             image: "ghcr.io/amdresearch/auplc-code-gpu:latest-gfx120x"
         allowGitClone: true

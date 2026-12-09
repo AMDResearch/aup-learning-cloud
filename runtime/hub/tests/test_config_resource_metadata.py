@@ -48,6 +48,18 @@ config = load_module("core.config", CORE / "config.py")
 ParsedConfig = config.ParsedConfig
 ResourceMetadata = config.ResourceMetadata
 
+
+@pytest.mark.parametrize("counts", [[], [0], [-1], [True], [1.5], ["2"], [1, 1], "4"])
+def test_accelerator_gpu_counts_reject_invalid_choices(counts):
+    with pytest.raises(ValidationError, match="gpuCounts"):
+        config.AcceleratorOverride(gpuCounts=counts)
+
+
+def test_accelerator_gpu_counts_are_optional_and_preserved():
+    assert config.AcceleratorOverride().gpuCounts is None
+    assert config.AcceleratorOverride(gpuCounts=[1, 2, 4]).gpuCounts == [1, 2, 4]
+
+
 ProviderFlags = tuple[bool, bool, bool, bool]
 AUTH_FLAG_NAMES = ("autoLogin", "dummy", "native", "github")
 VALID_CANONICAL_AUTH = (

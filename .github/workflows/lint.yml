@@ -53,12 +53,14 @@ jobs:
           python-version: '3.10'
 
       - name: Install test deps
-        run: pip install pytest anyio pyyaml traitlets "pydantic>=2.0"
+        run: pip install pytest anyio pyyaml traitlets "pydantic>=2.0" sqlalchemy prometheus-client
 
       - name: Run Hub regression tests
         run: |
           python -m pytest -v \
             runtime/hub/tests/test_jupyterhub_config_startup.py \
+            runtime/hub/tests/test_config_resource_metadata.py \
+            runtime/hub/tests/test_quota_gpu_count.py \
             runtime/hub/tests/test_spawner_gpu_access.py \
             runtime/hub/tests/test_spawner_runtime_metadata.py \
             runtime/hub/tests/test_authenticator_factory.py \
