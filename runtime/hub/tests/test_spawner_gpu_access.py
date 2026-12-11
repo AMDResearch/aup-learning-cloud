@@ -164,6 +164,47 @@ def test_gpu_pod_without_generic_supplemental_groups_uses_storage_fs_group_only(
     assert spawner.get_pod_manifest()["spec"]["securityContext"] == {"fsGroup": 100}
 
 
+def enable_gpu_counts(spawner):
+    metadata = ResourceMetadata()
+    metadata.acceleratorOverrides = {"gpu-a": types.SimpleNamespace(gpuCounts=[1, 2, 4], image=None, env={})}
+    spawner._hub_config = types.SimpleNamespace(get_resource_metadata=lambda _: metadata)
+
+
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_selected_gpu_count_sets_matching_requests_and_limits(count):
+    spawner = make_spawner()
+    enable_gpu_counts(spawner)
+    options = spawner.options_from_form(
+        {"resource_type": ["gpu"], "gpu_selection_gpu": ["gpu-a"], "gpu_count": [str(count)]}
+    )
+    assert options["gpu_count"] == count
+    spawner._configure_spawner("gpu", "gpu-a", options["gpu_count"])
+    assert spawner.extra_resource_guarantees == {"amd.com/gpu": str(count)}
+    assert spawner.extra_resource_limits == {"amd.com/gpu": str(count)}
+    spawner._configure_spawner("cpu")
+    assert spawner.extra_resource_limits == {}
+
+
+@pytest.mark.parametrize("count", [0, -1, 3, 8, True, 2.0, "2.0", "-1", "", "4x"])
+def test_forged_gpu_counts_are_rejected(count):
+    spawner = make_spawner()
+    enable_gpu_counts(spawner)
+    with pytest.raises(RuntimeError, match="GPU count"):
+        spawner._resolve_gpu_count("gpu", "gpu-a", count)
+
+
+def test_gpu_count_requires_explicit_accelerator_override():
+    spawner = make_spawner()
+    assert spawner._resolve_gpu_count("gpu", "gpu-a") == 1
+    with pytest.raises(RuntimeError, match="not allowed"):
+        spawner._resolve_gpu_count("gpu", "gpu-a", 4)
+    with pytest.raises(RuntimeError, match="CPU resources"):
+        spawner._resolve_gpu_count("cpu", None, 4)
+    enable_gpu_counts(spawner)
+    with pytest.raises(RuntimeError, match="not allowed"):
+        spawner._resolve_gpu_count("gpu", "auto", 4)
+
+
 def test_unauthorized_gpu_selection_is_rejected_before_spawner_configuration():
     spawner = make_spawner()
     spawner._resolve_user_resources = lambda: ["cpu"]

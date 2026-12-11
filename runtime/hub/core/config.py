@@ -89,10 +89,23 @@ class QuotaSettings(BaseModel):
 
 
 class AcceleratorOverride(BaseModel):
-    """Per-accelerator overrides for a resource (image and/or env)."""
+    """Per-accelerator image, environment, and allowed GPU counts for a resource."""
 
     image: str | None = None
     env: dict[str, str] = Field(default_factory=dict)
+    gpuCounts: list[int] | None = None
+
+    @field_validator("gpuCounts", mode="before")
+    @classmethod
+    def validate_gpu_counts(cls, value):
+        if value is not None and (
+            not isinstance(value, list)
+            or not value
+            or any(type(count) is not int or count < 1 for count in value)
+            or len(set(value)) != len(value)
+        ):
+            raise ValueError("gpuCounts must be a non-empty list of unique positive integers")
+        return value
 
     model_config = {"extra": "allow"}
 

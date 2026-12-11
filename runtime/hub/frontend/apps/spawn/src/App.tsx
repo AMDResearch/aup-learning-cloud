@@ -97,6 +97,12 @@ function App() {
 
   const [selectedResource, setSelectedResource] = useState<Resource | null>(null);
   const [selectedAcceleratorKey, setSelectedAcceleratorKey] = useState<string | null>(null);
+  const [gpuCountSelection, setGpuCountSelection] = useState<{ scope: string; count: number } | null>(() => {
+    const count = Number(searchParams.get('gpu_count'));
+    return Number.isInteger(count) && count > 0
+      ? { scope: `${initialResourceKey}/${initialAcceleratorKey}`, count }
+      : null;
+  });
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const [runtime, setRuntime] = useState(20);
   const [runtimeInput, setRuntimeInput] = useState('20');
@@ -204,6 +210,13 @@ function App() {
   }, [availableAccelerators, selectedAcceleratorKey]);
 
   const allowGitClone = selectedResource?.metadata?.allowGitClone ?? false;
+  const gpuCountScope = `${selectedResource?.key ?? ''}/${selectedAccelerator?.key ?? ''}`;
+  const defaultGpuCount = Number(selectedResource?.requirements['amd.com/gpu'] ?? 1);
+  const gpuCounts = selectedResource?.metadata?.acceleratorOverrides?.[selectedAccelerator?.key ?? '']?.gpuCounts
+    ?? [defaultGpuCount];
+  const gpuCount = gpuCountSelection?.scope === gpuCountScope && gpuCounts.includes(gpuCountSelection.count)
+    ? gpuCountSelection.count
+    : gpuCounts.includes(defaultGpuCount) ? defaultGpuCount : gpuCounts[0];
   const repoPersistValue = repoPersist ?? defaultPersistence;
   const showRepoPersistenceChoice = Boolean(selectedResource && allowGitClone && allowPersistenceChoice);
 
@@ -216,6 +229,7 @@ function App() {
     const params = new URLSearchParams();
     params.set('resource', selectedResource.key);
     if (selectedAccelerator) params.set('accelerator', selectedAccelerator.key);
+    if (selectedResource.requirements['amd.com/gpu']) params.set('gpu_count', String(gpuCount));
     if (allowGitClone && normalizedRepoUrl && !repoUrlError) {
       const repoPath = normalizedRepoUrl.replace(/^https?:\/\//, '');
       const branch = repoBranch ? `/tree/${repoBranch}` : '';
@@ -224,17 +238,17 @@ function App() {
     }
     const spawnBase = window.location.href.replace(/\/spawn(\/[^?]*)?(\?.*)?$/, '/spawn');
     return `${spawnBase}?${params.toString()}`;
-  }, [normalizedRepoUrl, repoBranch, repoUrlError, allowGitClone, selectedResource, selectedAccelerator]);
+  }, [normalizedRepoUrl, repoBranch, repoUrlError, allowGitClone, selectedResource, selectedAccelerator, gpuCount]);
 
   const { cost, costMax, isAutoAccelerator, canAfford, insufficientQuota, maxRuntime } = useMemo(() => {
     const isAuto = selectedAccelerator?.key === 'auto';
-    const rate = selectedAccelerator?.quotaRate ?? quota?.rates?.cpu ?? 1;
+    const rate = (selectedAccelerator?.quotaRate ?? quota?.rates?.cpu ?? 1) * gpuCount;
     const calculatedCost = quota?.enabled ? rate * runtime : 0;
     let maxCost = calculatedCost;
     if (isAuto && quota?.enabled) {
       const realAccelerators = availableAccelerators.filter(a => a.key !== 'auto');
       const maxRate = Math.max(...realAccelerators.map(a => a.quotaRate));
-      maxCost = maxRate * runtime;
+      maxCost = maxRate * gpuCount * runtime;
     }
     const balance = quota?.balance ?? 0;
     return {
@@ -245,7 +259,7 @@ function App() {
       insufficientQuota: quota?.enabled && !quota?.unlimited && balance < 10,
       maxRuntime: quota?.enabled && !quota?.unlimited ? Math.min(240, Math.floor(balance / rate)) : 240,
     };
-  }, [quota, selectedAccelerator?.quotaRate, selectedAccelerator?.key, runtime, availableAccelerators]);
+  }, [quota, selectedAccelerator?.quotaRate, selectedAccelerator?.key, runtime, availableAccelerators, gpuCount]);
   const canStart = selectedResource && canAfford && !repoUrlError && !repoValidating;
 
   const toggleFavorite = useCallback((key: string) => {
@@ -376,6 +390,9 @@ function App() {
       <input type="hidden" name="resource_type" value={selectedResource?.key ?? ''} />
       {selectedResource && (
         <input type="hidden" name={`gpu_selection_${selectedResource.key}`} value={selectedAccelerator?.key ?? ''} />
+      )}
+      {selectedResource?.requirements['amd.com/gpu'] && (
+        <input type="hidden" name="gpu_count" value={gpuCount} />
       )}
       {allowGitClone && <input type="hidden" name="repo_url" value={repoUrl} />}
       {allowGitClone && <input type="hidden" name="repo_persist" value={repoPersistValue ? 'true' : 'false'} />}
@@ -522,6 +539,22 @@ function App() {
                 </div>
               )}
 
+              {selectedResource?.requirements['amd.com/gpu'] && (
+                <div className="sidebar-section">
+                  <label className="sidebar-label" htmlFor="gpu-count">GPU count</label>
+                  <select
+                    id="gpu-count"
+                    className="sidebar-git-input"
+                    value={gpuCount}
+                    disabled={gpuCounts.length === 1}
+                    onChange={e => setGpuCountSelection({ scope: gpuCountScope, count: Number(e.target.value) })}
+                  >
+                    {gpuCounts.map(count => <option key={count} value={count}>{count} GPU{count === 1 ? '' : 's'}</option>)}
+                  </select>
+                  <small className="sidebar-git-status">All GPUs must be available on the same node.</small>
+                </div>
+              )}
+
               {/* Git repo input */}
               {selectedResource && allowGitClone && (
                 <div className="sidebar-section">
@@ -602,7 +635,7 @@ function App() {
                       <span className="quota-rate-tip" title={
                         isAutoAccelerator
                           ? `Rate: varies by GPU assigned\nCost = ${cost}–${costMax} credits`
-                          : `Rate: ${selectedAccelerator?.quotaRate ?? quota?.rates?.cpu ?? 1} credits/min` +
+                          : `Rate: ${(selectedAccelerator?.quotaRate ?? quota?.rates?.cpu ?? 1) * gpuCount} credits/min` +
                             (selectedAccelerator ? ` (${selectedAccelerator.displayName})` : ' (CPU)') +
                             `\nCost = rate × ${runtime} min = ${cost} credits`
                       }>?</span>

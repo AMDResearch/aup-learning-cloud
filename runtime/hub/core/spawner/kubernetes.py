@@ -305,6 +305,29 @@ class RemoteLabKubeSpawner(KubeSpawner):
         </div>
         """
 
+    def _resolve_gpu_count(self, resource_type: str, gpu_selection: str | None, value: Any = None) -> int:
+        """Validate GPU count for both form submissions and direct spawn API calls."""
+        requirements = self.resource_requirements[resource_type]
+        if "amd.com/gpu" not in requirements:
+            if value is not None:
+                raise RuntimeError("CPU resources do not allow GPU count selection")
+            return 1
+        default = int(requirements["amd.com/gpu"])
+        metadata = self._hub_config.get_resource_metadata(resource_type) if self._hub_config else None
+        overrides = getattr(metadata, "acceleratorOverrides", None) or {}
+        allowed = getattr(overrides.get(gpu_selection), "gpuCounts", None) or [default]
+        if value is None:
+            return default if default in allowed else allowed[0]
+        if type(value) is int:
+            count = value
+        elif isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value):
+            count = int(value)
+        else:
+            raise RuntimeError("GPU count must be a positive integer")
+        if count not in allowed:
+            raise RuntimeError(f"GPU count {count} is not allowed for '{resource_type}/{gpu_selection}'")
+        return count
+
     def options_from_form(self, formdata) -> dict[str, Any]:
         """Parse form data and configure the spawner based on selected resource and GPU."""
         options = {}
@@ -332,6 +355,10 @@ class RemoteLabKubeSpawner(KubeSpawner):
             formdata.get(f"gpu_selection_{resource_type}", [None])[0],
         )
         options["gpu_selection"] = gpu_selection
+        if "amd.com/gpu" in self.resource_requirements[resource_type] or "gpu_count" in formdata:
+            options["gpu_count"] = self._resolve_gpu_count(
+                resource_type, gpu_selection, formdata.get("gpu_count", [None])[0]
+            )
 
         self.log.debug(
             f"User selected resource: {resource_type} with GPU: {gpu_selection} for {runtime_minutes} minutes"
@@ -865,9 +892,12 @@ class RemoteLabKubeSpawner(KubeSpawner):
             rated.sort(key=lambda x: x[1])
             return rated[0][0]
 
-    def _configure_spawner(self, resource_type: str, gpu_selection: str | None = None) -> None:
+    def _configure_spawner(
+        self, resource_type: str, gpu_selection: str | None = None, gpu_count: int | None = None
+    ) -> None:
         """Configure the spawner based on the resource type and GPU selection."""
 
+        count = self._resolve_gpu_count(resource_type, gpu_selection, gpu_count)
         self._reset_per_spawn_state()
 
         # Set basic configuration
@@ -927,8 +957,8 @@ class RemoteLabKubeSpawner(KubeSpawner):
 
         # GPU/NPU resources
         if "amd.com/gpu" in requirements:
-            self.extra_resource_guarantees = {"amd.com/gpu": str(requirements["amd.com/gpu"])}
-            self.extra_resource_limits = {"amd.com/gpu": str(requirements["amd.com/gpu"])}
+            self.extra_resource_guarantees = {"amd.com/gpu": str(count)}
+            self.extra_resource_limits = {"amd.com/gpu": str(count)}
         elif "amd.com/npu" in requirements:
             self.log.debug("NPU DEVICE PLUGIN are removed, amd.com/npu is no more needed")
 
@@ -1007,6 +1037,8 @@ class RemoteLabKubeSpawner(KubeSpawner):
         )
         self.user_options["gpu_selection"] = gpu_selection
 
+        gpu_count = self._resolve_gpu_count(resource_type, gpu_selection, self.user_options.get("gpu_count"))
+
         # Ensure pod fails immediately (not retried) when an init container fails.
         # JupyterHub manages pod lifecycle; Kubernetes should not silently restart pods.
         extra_pod_config = copy.deepcopy(self.extra_pod_config or {})
@@ -1026,7 +1058,12 @@ class RemoteLabKubeSpawner(KubeSpawner):
             self.user_options["gpu_selection"] = gpu_selection
             self.log.info(f"Auto-selected accelerator '{gpu_selection}' for resource '{resource_type}'")
 
-        self._configure_spawner(resource_type, gpu_selection)
+        if "amd.com/gpu" in self.resource_requirements[resource_type]:
+            gpu_count = self._resolve_gpu_count(resource_type, gpu_selection, gpu_count)
+            self.user_options["gpu_count"] = gpu_count
+            self._configure_spawner(resource_type, gpu_selection, gpu_count)
+        else:
+            self._configure_spawner(resource_type, gpu_selection)
 
         # Determine accelerator type for quota calculation
         accelerator_type = gpu_selection if gpu_selection else "cpu"
@@ -1040,7 +1077,9 @@ class RemoteLabKubeSpawner(KubeSpawner):
         quota_manager = get_quota_manager()
 
         # Always start a usage session for tracking, regardless of quota state
-        self.usage_session_id = quota_manager.start_usage_session(username, resource_type, accelerator_type)
+        self.usage_session_id = quota_manager.start_usage_session(
+            username, resource_type, accelerator_type, gpu_count=gpu_count
+        )
 
         # Quota check (if enabled)
         if self.quota_enabled:
@@ -1057,6 +1096,7 @@ class RemoteLabKubeSpawner(KubeSpawner):
                     runtime_minutes,
                     self.quota_rates,
                     self.default_quota,
+                    gpu_count=gpu_count,
                 )
 
                 if not can_start:
@@ -1081,7 +1121,7 @@ class RemoteLabKubeSpawner(KubeSpawner):
         self._spawn_start_timestamp = time.time()
 
         # Calculate quota rate for this accelerator type
-        quota_rate = self.get_quota_rate(accelerator_type) if self.quota_enabled else 0
+        quota_rate = self.get_quota_rate(accelerator_type) * gpu_count if self.quota_enabled else 0
 
         # Set environment variables for runtime display extensions.
         for key in ("JOB_START_TIME", "JOB_RUN_TIME", "QUOTA_RATE", "AUPLC_RUNTIME_UNLIMITED"):

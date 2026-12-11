@@ -36,7 +36,7 @@ export interface ResourceMetadata {
   allowGitClone?: boolean;
   resourceType?: ResourceType;
   launchMode?: 'jupyterlab' | 'code-server';
-  acceleratorOverrides?: Record<string, { image?: string; env?: Record<string, string> }>;
+  acceleratorOverrides?: Record<string, { image?: string; env?: Record<string, string>; gpuCounts?: number[] }>;
 }
 
 export interface Resource {

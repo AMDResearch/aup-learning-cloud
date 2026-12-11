@@ -1,0 +1,14 @@
+# Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+# Merge after runtime/values.yaml and the site's existing values overlay.
+# Offers 1, 2, or 4 R9700 GPUs through code-gpu-multi, which runtime/values.yaml
+# maps only to the multi-gpu-users team. Add users to that group from the admin
+# page. The general code-gpu profile stays single-GPU.
+custom:
+  resources:
+    metadata:
+      code-gpu-multi:
+        acceleratorKeys: [r9700]
+        acceleratorOverrides:
+          r9700:
+            gpuCounts: [1, 2, 4]

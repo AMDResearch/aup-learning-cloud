@@ -286,6 +286,7 @@ custom:
       gpu: "ghcr.io/amdresearch/auplc-base:latest"
       code-cpu: "ghcr.io/amdresearch/auplc-code-cpu:latest"
       code-gpu: "ghcr.io/amdresearch/auplc-code-gpu:latest"
+      code-gpu-multi: "ghcr.io/amdresearch/auplc-code-gpu:latest"
       Course-CV: "ghcr.io/amdresearch/auplc-cv:latest"
       Course-DL: "ghcr.io/amdresearch/auplc-dl:latest"
       Course-LLM: "ghcr.io/amdresearch/auplc-llm:latest"
@@ -315,6 +316,10 @@ custom:
         memory: "0Gi"
         amd.com/gpu: "1"
       code-gpu:
+        cpu: "0"
+        memory: "0Gi"
+        amd.com/gpu: "1"
+      code-gpu-multi:
         cpu: "0"
         memory: "0Gi"
         amd.com/gpu: "1"
@@ -414,6 +419,24 @@ custom:
             image: "ghcr.io/amdresearch/auplc-code-gpu:latest-gfx120x"
           9600gre:
             image: "ghcr.io/amdresearch/auplc-code-gpu:latest-gfx120x"
+        allowGitClone: true
+        launchMode: "code-server"
+        defaultPath: "/home/jovyan"
+        resourceType: "browser-ide"
+      # Multi-GPU VSCode Server. Only the multi-gpu-users team is mapped to it,
+      # so general users keep the single-GPU code-gpu profile.
+      code-gpu-multi:
+        group: "DEVELOPMENT ENVIRONMENTS"
+        description: "VSCode Server Multi-GPU"
+        subDescription: "Multi-GPU development workspace on a single node"
+        accelerator: "GPU"
+        acceleratorKeys:
+          - r9700
+        acceleratorOverrides:
+          r9700:
+            image: "ghcr.io/amdresearch/auplc-code-gpu:latest-gfx120x"
+            # Allowed GPU counts. All requested GPUs must be free on one node.
+            gpuCounts: [1, 2, 4]
         allowGitClone: true
         launchMode: "code-server"
         defaultPath: "/home/jovyan"
@@ -550,6 +573,19 @@ custom:
         - gpu
         - code-cpu
         - code-gpu
+        - Course-CV
+        - Course-DL
+        - Course-LLM
+        - Course-PhySim
+      # Users allowed to request more than one GPU. Add members to this group
+      # from the admin page. Explicit groups replace the native-users and
+      # github-users defaults, so this list repeats the default resources.
+      multi-gpu-users:
+        - cpu
+        - gpu
+        - code-cpu
+        - code-gpu
+        - code-gpu-multi
         - Course-CV
         - Course-DL
         - Course-LLM

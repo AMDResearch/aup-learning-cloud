@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlunparse
@@ -1243,6 +1244,10 @@ class GitSpawnHandler(BaseHandler):
             if accelerator not in config.accelerators:
                 raise web.HTTPError(400, f"Unknown accelerator: '{accelerator}'")
             params.append(("accelerator", accelerator))
+        if gpu_count := self.get_argument("gpu_count", ""):
+            if not re.fullmatch(r"[1-9][0-9]*", gpu_count):
+                raise web.HTTPError(400, "GPU count must be a positive integer")
+            params.append(("gpu_count", gpu_count))
 
         spawn_url = self.hub.base_url + "spawn?" + urlencode(params)
         self.redirect(spawn_url)
