@@ -23,12 +23,12 @@ from auplc_installer.util import (
 
 # External images required by JupyterHub at runtime
 EXTERNAL_IMAGES: tuple[str, ...] = (
-    "quay.io/jupyterhub/k8s-hub:4.3.3",
-    "quay.io/jupyterhub/configurable-http-proxy:5.2.0",
-    "quay.io/jupyterhub/k8s-secret-sync:4.3.3",
-    "quay.io/jupyterhub/k8s-network-tools:4.3.3",
-    "quay.io/jupyterhub/k8s-image-awaiter:4.3.3",
-    "quay.io/jupyterhub/k8s-singleuser-sample:4.3.3",
+    "quay.io/jupyterhub/k8s-hub:4.5.0",
+    "quay.io/jupyterhub/configurable-http-proxy:5.4.0",
+    "quay.io/jupyterhub/k8s-secret-sync:4.5.0",
+    "quay.io/jupyterhub/k8s-network-tools:4.5.0",
+    "quay.io/jupyterhub/k8s-image-awaiter:4.5.0",
+    "quay.io/jupyterhub/k8s-singleuser-sample:4.5.0",
     "registry.k8s.io/kube-scheduler:v1.30.14",
     "registry.k8s.io/pause:3.10.1",
     # traefik is already included in the K3s airgap images bundle
