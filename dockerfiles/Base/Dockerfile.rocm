@@ -87,12 +87,12 @@ ARG NB_GID=100
 #   gfx1153       RDNA 3.5 — Ryzen AI 300/400-series iGPU
 #   gfx120x       RDNA 4   — gfx1200/gfx1201 (Radeon 9x series)
 #
-# ROCm 10.0 ships TheRock Core SDK packages from stable.repo.amd.com.
+# ROCm 10.2 ships TheRock Core SDK packages from stable.repo.amd.com.
 # GPU_TARGET selects the image tag; ROCM_SDK_TARGET selects one or more
 # concrete apt SDK packages (space-separated) for size-conscious installs.
 ARG GPU_TARGET=gfx1151
 ARG ROCM_SDK_TARGET=
-ARG ROCM_VERSION=10.0.0
+ARG ROCM_VERSION=10.2.0
 ARG PYTORCH_VERSION=2.13.0
 ARG TORCHVISION_VERSION=0.28.0
 ARG TORCHAUDIO_VERSION=2.11.0.2

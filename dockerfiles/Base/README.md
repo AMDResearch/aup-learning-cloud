@@ -24,7 +24,7 @@ SOFTWARE.
 ## GPU Base Image (`Dockerfile.rocm`)
 
 Multi-target ROCm GPU base image. Set `GPU_TARGET` to build for any supported architecture.
-`Dockerfile.rocm` tracks the current course-image baseline: ROCm 10.0.0 Core SDK
+`Dockerfile.rocm` tracks the current course-image baseline: ROCm 10.2.0 Core SDK
 from AMD's Ubuntu 24.04 apt repository, plus ROCm-enabled PyTorch wheels.
 
 ### Supported Targets
@@ -45,9 +45,9 @@ CI passes `PYTORCH_DEVICES` and `ROCM_SDK_TARGET` as space-separated ISA
 lists (see `.github/build-config.json`).
 
 The pip extra index is <https://stable.repo.amd.com/rocm/whl-next/>.
-The baseline PyTorch stack follows AMD's ROCm 10.0.0 wheel set:
-`torch==2.13.0+rocm10.0.0`, `torchvision==0.28.0+rocm10.0.0`, and
-`torchaudio==2.11.0.2+rocm10.0.0`.
+The baseline PyTorch stack follows AMD's ROCm 10.2.0 wheel set:
+`torch==2.13.0+rocm10.2.0`, `torchvision==0.28.0+rocm10.2.0`, and
+`torchaudio==2.11.0.2+rocm10.2.0`.
 
 ### Build
 
