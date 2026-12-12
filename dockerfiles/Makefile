@@ -40,7 +40,7 @@ ifneq ($(MIRROR_NPM),)
   BUILD_ARGS += --build-arg NPM_REGISTRY=$(MIRROR_NPM)
 endif
 
-.PHONY: all base base-cpu base-rocm base-gfx1151 hub code code-cpu code-gpu courses cv dl llm physim verify-resource-contracts
+.PHONY: all base base-cpu base-rocm base-gfx1151 hub code code-cpu code-gpu courses cv dl llm physim hip-tutorial verify-resource-contracts
 
 # Build all images
 all: base hub code courses
@@ -152,6 +152,14 @@ llm:
 
 physim:
 	$(call build-course,PhySim,auplc-physim,projects/Physical-AI/Physical-Simulation/Genesis-Simulation)
+
+hip-tutorial:
+	@echo "-------------------------------------------"; \
+		echo "Building HIP Tutorial Image..."; \
+		echo "-------------------------------------------";
+
+	cd Courses/HIP-Tutorial && BASE_IMAGE=$(GPU_BASE_IMAGE) bash ./build.sh
+	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/auplc-hip-tutorial:latest
 
 # --- Export Images ---
 save-image:
