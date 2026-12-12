@@ -205,7 +205,7 @@ in a maintenance window:
 does not alone prove which module is already loaded. Removing only the DKMS
 driver can leave AMD firmware overriding Ubuntu firmware.
 
-AMD's [ROCm 7.13 Ryzen installation guidance](https://rocm.docs.amd.com/en/7.13.0-preview/install/rocm.html)
+AMD's [ROCm 10.2 Ryzen installation guidance](https://rocm.docs.amd.com/en/docs-10.2.0/install/rocm.html)
 explicitly uses the inbox driver. Using inbox drivers for Radeon clients is
 the AUPLC deployment policy and still requires validation of each GPU,
 kernel, firmware and container combination.
