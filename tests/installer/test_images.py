@@ -33,7 +33,7 @@ def test_user_image_without_dot_in_first_segment_gets_docker_io() -> None:
 
 
 def test_explicit_registry_is_preserved() -> None:
-    assert resolve_pull_ref("quay.io/jupyterhub/k8s-hub:4.3.3", mirror_prefix="") == "quay.io/jupyterhub/k8s-hub:4.3.3"
+    assert resolve_pull_ref("quay.io/jupyterhub/k8s-hub:4.5.0", mirror_prefix="") == "quay.io/jupyterhub/k8s-hub:4.5.0"
 
 
 def test_registry_k8s_io_is_preserved() -> None:
@@ -44,8 +44,8 @@ def test_mirror_prefix_prepended_after_registry_resolution() -> None:
     assert resolve_pull_ref("alpine", mirror_prefix="m.example.com") == "m.example.com/docker.io/library/alpine"
     assert resolve_pull_ref("foo/bar", mirror_prefix="m.example.com") == "m.example.com/docker.io/foo/bar"
     assert (
-        resolve_pull_ref("quay.io/jupyterhub/k8s-hub:4.3.3", mirror_prefix="m.example.com")
-        == "m.example.com/quay.io/jupyterhub/k8s-hub:4.3.3"
+        resolve_pull_ref("quay.io/jupyterhub/k8s-hub:4.5.0", mirror_prefix="m.example.com")
+        == "m.example.com/quay.io/jupyterhub/k8s-hub:4.5.0"
     )
 
 
