@@ -15,7 +15,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "docker-build.yml"
 
 def test_rocm_base_tracks_rocm_10_and_gfx1153() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "ARG ROCM_VERSION=10.0.0" in dockerfile
+    assert "ARG ROCM_VERSION=10.2.0" in dockerfile
     assert "stable.repo.amd.com/rocm/core/packages/ubuntu2404" in dockerfile
     assert "stable.repo.amd.com/rocm/whl-next" in dockerfile
     assert "gfx1153" in dockerfile
