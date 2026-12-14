@@ -88,7 +88,46 @@ test_nginx_exit_cleans_code_server() {
   assert_process_gone "$code_pid" code-server
 }
 
+machine_settings_path() {
+  printf '%s/home/.local/share/code-server/Machine/settings.json' "$current_case"
+}
+
+start_and_stop_launcher() {
+  start_launcher one
+  local pid=$launcher_pid
+  wait_for_file "$current_case/events/one.code-ready" "$pid" "code-server startup"
+  wait_for_file "$current_case/events/one.nginx-ready" "$pid" "nginx startup"
+  stop_launcher one "$pid"
+}
+
+test_ai_features_disabled_by_default() {
+  new_case ai-default
+  start_and_stop_launcher
+  assert_file_contains "$(machine_settings_path)" '"chat.disableAIFeatures": true'
+}
+
+test_existing_machine_settings_preserved() {
+  new_case ai-existing
+  local settings
+  settings=$(machine_settings_path)
+  mkdir -p "$(dirname "$settings")"
+  printf '{\n  "chat.disableAIFeatures": false\n}\n' >"$settings"
+  start_and_stop_launcher
+  assert_file_contains "$settings" '"chat.disableAIFeatures": false'
+  assert_file_not_contains "$settings" '"chat.disableAIFeatures": true'
+}
+
+test_ai_features_opt_out() {
+  new_case ai-opt-out
+  case_disable_ai_features=false
+  start_and_stop_launcher
+  [ ! -e "$(machine_settings_path)" ] || fail "machine settings should not be written when AI opt-out is set"
+}
+
 test_launch_contract_and_port_isolation
+test_ai_features_disabled_by_default
+test_existing_machine_settings_preserved
+test_ai_features_opt_out
 test_term_returns_143_and_reaps_services
 test_code_server_exit_cleans_nginx
 test_nginx_exit_cleans_code_server

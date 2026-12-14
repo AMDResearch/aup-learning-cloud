@@ -14,6 +14,8 @@ service_prefix="${JUPYTERHUB_SERVICE_PREFIX:-/}"
 workdir="${AUPLC_CODE_WORKDIR:-$(pwd)}"
 extensions_dir="${AUPLC_CODE_EXTENSIONS_DIR:-/home/jovyan/.local/share/code-server/extensions}"
 trusted_domains="${AUPLC_CODE_TRUSTED_DOMAINS:-}"
+disable_ai_features="${AUPLC_CODE_DISABLE_AI_FEATURES:-true}"
+machine_settings_file="${XDG_DATA_HOME:-${HOME:-/home/jovyan}/.local/share}/code-server/Machine/settings.json"
 code_server_pid=
 nginx_pid=
 cleanup_status=
@@ -67,6 +69,18 @@ build_trusted_domain_args() {
     fi
   done
 }
+
+# Write machine-level defaults on first launch only. User settings still take
+# precedence, and an existing file is left untouched so later edits persist.
+write_default_machine_settings() {
+  if [ "${disable_ai_features}" != "true" ] || [ -e "${machine_settings_file}" ]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "${machine_settings_file}")"
+  printf '{\n  "chat.disableAIFeatures": true\n}\n' >"${machine_settings_file}"
+}
+
+write_default_machine_settings
 
 case "${service_prefix}" in
   /*) ;;

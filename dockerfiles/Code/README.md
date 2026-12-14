@@ -116,6 +116,16 @@ home directory instead of `/usr/local`: `NPM_CONFIG_PREFIX` defaults to
 This lets users install small project CLIs with commands such as
 `npm install -g cowsay` without sudo or write access to system directories.
 
+Built-in AI features (Chat, Copilot, and the Agent Host) are off by default.
+On first launch the start script writes
+`~/.local/share/code-server/Machine/settings.json` with
+`"chat.disableAIFeatures": true`. Without this, code-server 4.150 starts an
+Agent Host and `copilot-runtime` (about 270MB) as soon as the browser connects,
+even if Chat is never used. The script never touches an existing Machine
+settings file, and User settings take precedence, so users can turn AI features
+back on in their own settings. Set `AUPLC_CODE_DISABLE_AI_FEATURES=false` in
+the image environment to skip writing the default.
+
 For code-server's outgoing link protection, the Hub automatically injects the
 current public Hub host into `AUPLC_CODE_TRUSTED_DOMAINS` so the built-in
 Back-to-Hub action can open `/hub/home` without an external-site confirmation.
