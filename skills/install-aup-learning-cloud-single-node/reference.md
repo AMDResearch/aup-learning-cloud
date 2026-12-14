@@ -15,8 +15,8 @@ flags and version pins; this file condenses the opinionated path.
 ## Prerequisite commands
 
 ```bash
-# Ryzen AI APU only: ROCm OEM kernel (reboot afterwards)
-sudo apt update && sudo apt install linux-oem-6.14
+# Ryzen AI APU only: Ubuntu 24.04 HWE kernel (reboot afterwards)
+sudo apt update && sudo apt install linux-generic-hwe-24.04
 
 # Docker (rootless usage)
 curl -fsSL https://get.docker.com | sh
@@ -131,7 +131,7 @@ installation verifies and installs it from the bundle.
 
 | Symptom | Likely cause | First checks |
 | --- | --- | --- |
-| `detect-gpu` shows the wrong/no GPU | ROCm not seeing the device, wrong kernel | OEM kernel installed + rebooted (`uname -r`), `rocminfo`, pass `--gpu=` explicitly |
+| `detect-gpu` shows the wrong/no GPU | ROCm not seeing the device, wrong kernel | HWE kernel installed + rebooted (`uname -r`), `rocminfo`, pass `--gpu=` explicitly |
 | Install fails pulling images | Registry/network or wrong tag | `--image-tag`, `--mirror=`, or `--image-source=build` |
 | Hub pod `ImagePullBackOff` | Tag mismatch between overlay and registry | `kubectl describe pod -n jupyterhub`, align `--image-tag` |
 | GPU notebook stays Pending | Device plugin/labeller not ready or label mismatch | `kubectl get ds -A | grep amd`, `kubectl describe node | grep amd.com/gpu` |

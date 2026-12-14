@@ -8,7 +8,7 @@ description: >-
   one box, mentions ./auplc-installer, the installer TUI, "install" / "quick
   start" / "single-node", --gpu / --courses / --image-source flags, a Ryzen AI
   APU or Radeon dGPU dev box, localhost:30890, or uninstalling it. Also covers
-  the OEM kernel + Docker prerequisites and offline (pack) bundles. Do not use
+  the HWE kernel + Docker prerequisites and offline (pack) bundles. Do not use
   for multi-node or PXE/netboot clusters (use deploy-aup-learning-cloud), for
   building images (build-aup-learning-cloud-images), or for editing courses
   (configure-aup-learning-cloud-courses).
@@ -32,8 +32,8 @@ table, offline flow, and troubleshooting are in **[reference.md](reference.md)**
   GPU; 32 GB+ RAM (64 GB recommended); 500 GB+ SSD.
 - **Ubuntu 24.04**. Docker installed and usable without `sudo`
   (`docker run hello-world` as the user).
-- **Ryzen AI APU only:** the ROCm OEM kernel
-  (`sudo apt install linux-oem-6.14`) and a reboot. Radeon dGPU
+- **Ryzen AI APU only:** the Ubuntu 24.04 HWE kernel
+  (`sudo apt install linux-generic-hwe-24.04`) and a reboot. Radeon dGPU
   boxes typically use the stock kernel — confirm against ROCm docs.
 - For the interactive TUI: `python3-questionary` + `python3-prompt-toolkit`
   (apt), or `pip install questionary prompt_toolkit` in a venv. The
@@ -66,7 +66,7 @@ enforcement.
 
 ```bash
 docker run --rm hello-world            # docker works rootless
-uname -r                               # OEM kernel on Ryzen AI APU
+uname -r                               # 7.0.x-generic (HWE) on Ryzen AI APU
 ./auplc-installer detect-gpu           # installer agrees with the hardware
 ./auplc-installer install --dry-run    # prints the Configuration summary, no changes
 ```
