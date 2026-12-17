@@ -47,7 +47,6 @@ DEFAULT_TARGET=${DEFAULT_TARGET:-}
 ALLOW_PRERELEASE_BASE=${ALLOW_PRERELEASE_BASE:-false}
 DRY_RUN=${DRY_RUN:-false}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-LABEL_NS=io.github.amdresearch.auplc
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 
 read -r -a source_tags <<< "$SOURCE_TAGS"
@@ -82,25 +81,14 @@ for course in "${courses[@]}"; do
       continue
     fi
 
+    candidates=()
+    for tag in "${source_tags[@]}"; do candidates+=("$image:$tag-$target"); done
+    match_ref=""
     match=""
-    match_tag=""
-    for tag in "${source_tags[@]}"; do
-      src="$image:$tag-$target"
-      if ! info=$(docker buildx imagetools inspect "$src" --format '{"manifest":{{json .Manifest}},"image":{{json .Image}}}' 2> /dev/null); then
-        echo "  $src: not published"
-        continue
-      fi
-      got_tree=$(jq -r --arg k "$LABEL_NS.course.tree" '.image.config.Labels[$k] // ""' <<< "$info")
-      got_name=$(jq -r --arg k "$LABEL_NS.course.name" '.image.config.Labels[$k] // ""' <<< "$info")
-      got_base=$(jq -r '.image.config.Labels["org.opencontainers.image.base.digest"] // ""' <<< "$info")
-      if [[ "$got_tree" == "$tree" && "$got_name" == "$name" && "$got_base" == "$base_digest" ]]; then
-        match="$image@$(jq -r .manifest.digest <<< "$info")"
-        match_tag=$tag
-        echo "  $src: matches"
-        break
-      fi
-      echo "  $src: tree=${got_tree:-none} name=${got_name:-none} base=${got_base:-none}; want tree=$tree name=$name base=$base_digest"
-    done
+    if found=$("$SCRIPT_DIR/match-course-image.sh" "$tree" "$name" "$base_digest" "${candidates[@]}"); then
+      match_ref=$(sed -n 1p <<< "$found")
+      match=$(sed -n 2p <<< "$found")
+    fi
     if [[ -z "$match" ]]; then
       echo "::error::$image ($target): no tested image matches this commit (course tree $tree, base $base_version). Build it on develop first."
       failed=1
@@ -127,7 +115,7 @@ for course in "${courses[@]}"; do
         fi
       done
     fi
-    echo "| \`$image\` | $target | \`$match_tag-$target\` | \`${match#*@}\` |" >> "$summary"
+    echo "| \`$image\` | $target | \`${match_ref##*:}\` | \`${match#*@}\` |" >> "$summary"
   done
 done
 

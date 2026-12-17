@@ -834,7 +834,8 @@ jobs:
   # a course may hold another release in <context>/base-version.override.txt.
   # Courses build on that release's auplc-base digest — never on the base built
   # in this run.
-  # PRs build without pushing; other branches publish dev tags.
+  # PRs build without pushing; other branches publish dev tags, re-tagging the
+  # current image when its course tree and base digest are unchanged.
   # main and release tags promote tested digests instead (promote-courses).
   # ──────────────────────────────────────────────
   build-courses:
@@ -945,7 +946,39 @@ jobs:
             echo "revision=$(git -C projects/aup-teaching-labs rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
 
+      # A course image built from the same course tree on the same base digest
+      # is re-tagged instead of rebuilt, so tested digests survive changes that
+      # do not alter the image inputs: moving course-base-version.txt from an rc
+      # to its final release (same digest), or editing this workflow. Manual
+      # runs always rebuild; use them after changing how courses are built.
+      - name: Reuse tested image
+        id: reuse
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ needs.changes.outputs.registry }}/${{ matrix.course.image }}${{ needs.changes.outputs.image-name-suffix }}
+          GPU_TARGET: ${{ matrix.gpu_target }}
+          TREE: ${{ steps.course.outputs.tree }}
+          NAME: ${{ steps.course.outputs.name }}
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          current="$IMAGE:${GITHUB_REF_NAME//\//-}-$GPU_TARGET"
+          if ! found=$(.github/scripts/match-course-image.sh "$TREE" "$NAME" "$BASE_DIGEST" "$current"); then
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          src=$(sed -n 2p <<< "$found")
+          args=()
+          while read -r tag; do
+            if [[ -n "$tag" ]]; then args+=(-t "$tag"); fi
+          done <<< "$TAGS"
+          # --prefer-index=false copies the manifest as is, keeping its digest.
+          docker buildx imagetools create --prefer-index=false "${args[@]}" "$src"
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+          echo "Reused \`$src\`; course tree and base digest unchanged" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build and push ${{ matrix.course.name }} (${{ matrix.gpu_target }}) image
+        if: steps.reuse.outputs.reused != 'true'
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.course.context }}
