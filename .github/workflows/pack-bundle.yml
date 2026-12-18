@@ -21,7 +21,9 @@ name: Pack Offline Bundle
 
 on:
   # Automatic: fires after all images are built on a release tag push.
-  # The job condition below filters to v* tags on the main repo only.
+  # workflow_run also fires for runs started by fork pull requests, and it
+  # always runs with this repository's token. The job conditions below
+  # therefore accept only v* tag pushes to this repository.
   workflow_run:
     workflows: ["Build Docker Images"]
     types: [completed]
@@ -49,8 +51,11 @@ on:
         required: false
         default: 'ghcr.io/amdresearch'
         type: string
+
+# Read-only by default. Only publish-release, which runs no repository code,
+# is granted contents: write.
 permissions:
-  contents: write
+  contents: read
   packages: read
 
 jobs:
@@ -60,6 +65,8 @@ jobs:
     if: |
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'v')
     runs-on: ubuntu-latest
     strategy:
@@ -69,7 +76,7 @@ jobs:
 
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871  # main
         with:
           tool-cache: true
           android: true
@@ -82,10 +89,24 @@ jobs:
       - name: Check available disk space
         run: df -h /
 
+      - name: Verify the release tag points at the built commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          TAG_SHA=$(gh api "repos/${GH_REPO}/commits/tags/${TAG}" --jq .sha)
+          if [ "${TAG_SHA}" != "${HEAD_SHA}" ]; then
+            echo "::error::Tag ${TAG} resolves to ${TAG_SHA}, not the built commit ${HEAD_SHA}."
+            exit 1
+          fi
+
       - name: Checkout code at the release tag
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
@@ -96,21 +117,24 @@ jobs:
 
       - name: Resolve image tag and registry
         id: tag
+        env:
+          RAW: ${{ github.event.workflow_run.head_branch }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          RAW="${{ github.event.workflow_run.head_branch }}"
           SANITIZED="${RAW//\//-}"
           echo "value=${SANITIZED}" >> "$GITHUB_OUTPUT"
           echo "Resolved IMAGE_TAG: ${SANITIZED}"
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          OWNER=$(echo "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
           echo "registry=ghcr.io/${OWNER}" >> "$GITHUB_OUTPUT"
 
       - name: Check if bundle already exists in release
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.value }}
+          GPU: ${{ matrix.gpu_type }}
         run: |
-          TAG="${{ steps.tag.outputs.value }}"
-          GPU="${{ matrix.gpu_type }}"
           if gh release view "${TAG}" &>/dev/null; then
             # Check if a bundle for this GPU type is already attached
             if gh release view "${TAG}" --json assets --jq '.assets[].name' 2>/dev/null \
@@ -148,20 +172,48 @@ jobs:
           retention-days: 30
           compression-level: 0  # already compressed
 
-      - name: Attach bundle to GitHub Release
-        if: steps.check.outputs.skip != 'true'
-        continue-on-error: true
+  # ── Publish: attach the packed bundles to the GitHub Release ──
+  # The only job with contents: write. It checks out nothing and runs no
+  # repository code; it only moves the artifacts built above into the release.
+  publish-release:
+    name: "Attach Bundles to Release"
+    needs: pack-release
+    if: |
+      !cancelled() &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: auplc-bundle-*
+          merge-multiple: true
+
+      - name: Attach bundles to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
         run: |
-          BUNDLE=$(ls auplc-bundle-*.tar.gz)
-          TAG="${{ github.event.workflow_run.head_branch }}"
+          shopt -s nullglob
+          BUNDLES=(auplc-bundle-*.tar.gz)
+          if [ "${#BUNDLES[@]}" -eq 0 ]; then
+            echo "No new bundles to attach."
+            exit 0
+          fi
 
           # Upload to the release created by the release workflow. If the
-          # release is not available yet, keep the bundle artifact for retry.
+          # release is not available yet, keep the bundle artifacts for retry.
           if gh release view "${TAG}" &>/dev/null; then
-            gh release upload "${TAG}" "${BUNDLE}" --clobber
-            echo "Bundle uploaded to release ${TAG}"
+            gh release upload "${TAG}" "${BUNDLES[@]}" --clobber
+            echo "Bundles uploaded to release ${TAG}: ${BUNDLES[*]}"
           else
             echo "No release found for ${TAG}, skipping upload."
           fi
@@ -174,7 +226,7 @@ jobs:
 
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871  # main
         with:
           tool-cache: true
           android: true
@@ -189,6 +241,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
@@ -199,10 +253,11 @@ jobs:
 
       - name: Resolve image tag
         id: tag
+        env:
+          RAW: ${{ inputs.image_tag || github.ref_name }}
         run: |
           # Use explicit input if provided; otherwise derive from branch/tag name.
           # Sanitize: Docker tags cannot contain '/' — replace with '-'.
-          RAW="${{ inputs.image_tag || github.ref_name }}"
           echo "value=${RAW//\//-}" >> "$GITHUB_OUTPUT"
           echo "Resolved IMAGE_TAG: ${RAW//\//-}"
 
