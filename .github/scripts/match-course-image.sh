@@ -19,16 +19,25 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-# Find a published course image built from the same inputs.
+# Check published course images against the inputs of a build.
 #
 # Usage: match-course-image.sh <tree> <name> <base-digest> <image-ref>...
 #
-# Checks each <image-ref> in order and prints "<ref>" and "<repo>@<digest>" of
-# the first one whose labels match: io.github.amdresearch.auplc.course.tree,
+# For each <image-ref> (repo:tag or repo@digest) prints one line:
+#   match  <image-ref> <repo>@<digest>   labels equal the given inputs
+#   differ <image-ref> <repo>@<digest>   published, built from other inputs
+#   absent <image-ref>                   the registry reports no such manifest
+# Labels compared: io.github.amdresearch.auplc.course.tree,
 # io.github.amdresearch.auplc.course.name and org.opencontainers.image.base.digest.
-# Progress goes to stderr. Exits 1 when nothing matches.
+# Exits 2 as soon as any other lookup fails (refused or failed authorization,
+# missing config blob, 5xx), so callers never mistake an error for a missing
+# image. On GHCR a repository that was never published also fails this way;
+# publish a new course with a manual run (images=courses), which always builds.
 
 set -euo pipefail
+
+# shellcheck source=lib-registry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-registry.sh"
 
 if [[ $# -lt 4 ]]; then
   echo "usage: $0 <tree> <name> <base-digest> <image-ref>..." >&2
@@ -41,19 +50,24 @@ shift 3
 ns=io.github.amdresearch.auplc
 
 for ref in "$@"; do
-  if ! info=$(docker buildx imagetools inspect "$ref" --format '{"manifest":{{json .Manifest}},"image":{{json .Image}}}' 2> /dev/null); then
-    echo "  $ref: not published" >&2
+  if [[ "$ref" == *@* ]]; then repo=${ref%@*}; else repo=${ref%:*}; fi
+  rc=0
+  info=$(registry_inspect "$ref" '{"manifest":{{json .Manifest}},"image":{{json .Image}}}') || rc=$?
+  if ((rc == 1)); then
+    echo "absent $ref"
     continue
+  elif ((rc != 0)); then
+    echo "::error::Could not look up $ref in the registry" >&2
+    exit 2
   fi
+  digest=$(jq -r .manifest.digest <<< "$info")
   got_tree=$(jq -r --arg k "$ns.course.tree" '.image.config.Labels[$k] // ""' <<< "$info")
   got_name=$(jq -r --arg k "$ns.course.name" '.image.config.Labels[$k] // ""' <<< "$info")
   got_base=$(jq -r '.image.config.Labels["org.opencontainers.image.base.digest"] // ""' <<< "$info")
   if [[ "$got_tree" == "$tree" && "$got_name" == "$name" && "$got_base" == "$base_digest" ]]; then
-    echo "  $ref: matches" >&2
-    echo "$ref"
-    echo "${ref%:*}@$(jq -r .manifest.digest <<< "$info")"
-    exit 0
+    echo "match $ref $repo@$digest"
+  else
+    echo "  $ref: tree=${got_tree:-none} name=${got_name:-none} base=${got_base:-none}" >&2
+    echo "differ $ref $repo@$digest"
   fi
-  echo "  $ref: tree=${got_tree:-none} name=${got_name:-none} base=${got_base:-none}; want tree=$tree name=$name base=$base_digest" >&2
 done
-exit 1
