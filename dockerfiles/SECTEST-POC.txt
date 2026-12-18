@@ -1,0 +1,1 @@
+Bounded security test marker for PR #223 verification. Safe to delete.
