@@ -968,11 +968,17 @@ jobs:
           TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           current="$IMAGE:${GITHUB_REF_NAME//\//-}-$GPU_TARGET"
-          if ! found=$(.github/scripts/match-course-image.sh "$TREE" "$NAME" "$BASE_DIGEST" "$current"); then
+          # Builds only when the registry reports no such manifest or the
+          # image was built from other inputs. Any other lookup failure stops
+          # the job rather than rebuild over a tested image. GHCR refuses
+          # lookups in a repository that was never published, so publish a
+          # new course with a manual run (images=courses), which always builds.
+          result=$(.github/scripts/match-course-image.sh "$TREE" "$NAME" "$BASE_DIGEST" "$current")
+          read -r state _ src <<< "$result"
+          if [[ "$state" != match ]]; then
             echo "reused=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          src=$(sed -n 2p <<< "$found")
           args=()
           while read -r tag; do
             if [[ -n "$tag" ]]; then args+=(-t "$tag"); fi
