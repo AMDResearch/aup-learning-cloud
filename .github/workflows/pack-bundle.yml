@@ -135,12 +135,17 @@ jobs:
           TAG: ${{ steps.tag.outputs.value }}
           GPU: ${{ matrix.gpu_type }}
         run: |
+          # Bundles are named after the GPU target (auplc-bundle-gfx1151-<date>),
+          # not the GPU type, so resolve the target the way `pack` does.
+          TARGET=$(python3 -c 'import sys; from auplc_installer.gpu import resolve_gpu_config; print(resolve_gpu_config(sys.argv[1])[1])' "${GPU}")
           if gh release view "${TAG}" &>/dev/null; then
-            # Check if a bundle for this GPU type is already attached
-            if gh release view "${TAG}" --json assets --jq '.assets[].name' 2>/dev/null \
-                | grep -q "auplc-bundle.*${GPU}"; then
+            # Check if a bundle for this GPU target is already attached. Read
+            # the list first: with pipefail, `gh | grep -q` can fail when grep
+            # exits early and gh gets SIGPIPE.
+            ASSETS=$(gh release view "${TAG}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            if grep -q "^auplc-bundle-${TARGET}-" <<< "${ASSETS}"; then
               echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Bundle for ${GPU} already exists in release ${TAG}, skipping."
+              echo "Bundle for ${GPU} (${TARGET}) already exists in release ${TAG}, skipping."
             else
               echo "skip=false" >> "$GITHUB_OUTPUT"
             fi
