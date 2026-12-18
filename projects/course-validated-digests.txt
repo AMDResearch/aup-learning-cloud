@@ -1,0 +1,11 @@
+# Course image digests validated on the dev cluster, one per line:
+#   <repository> <gpu-target> <digest>
+# e.g. auplc-cv gfx1151 sha256:<64 hex digits>
+#
+# promote-courses (docker-build.yml) uses a listed digest as the only source
+# for that course and target on main and release tags, after checking that its
+# labels still match the commit. Unlisted courses use the sha-, develop and
+# latest images instead; add an entry when the run reports that candidates
+# built from the same inputs point at different digests.
+#
+# List only digests that were actually tested on dev. See RFC 0001 §3.

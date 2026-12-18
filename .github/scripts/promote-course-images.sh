@@ -21,11 +21,19 @@
 
 # Promote tested course images to release tags without rebuilding them.
 #
-# For every course and GPU target, find an already published image whose
-# provenance labels match this commit: the same course directory tree in the
-# teaching-labs submodule, the same course name and the same base digest. Add
-# the destination tags to that exact manifest. A course without a matching
-# image fails the run; rebuild it on develop and test it there first.
+# Every course and GPU target is checked before anything is written; one
+# failure leaves all tags untouched.
+#
+# The source image for a course and target is, in order:
+#   1. the digest listed in the validated-digest file, if any. Its labels must
+#      still match this commit;
+#   2. the first sha-* candidate whose labels match: the image of this commit
+#      or of the merged develop commit;
+#   3. the other candidates (latest, develop) whose labels match, but only if
+#      they all point at one digest. Different digests built from the same
+#      inputs are ambiguous: the run fails and asks for a validated digest.
+# Labels compared: course directory tree in the teaching-labs submodule,
+# course name and base digest. A course without a source fails the run.
 #
 # Environment:
 #   IMAGE_PREFIX     registry and namespace, e.g. ghcr.io/amdresearch
@@ -36,6 +44,8 @@
 #   TL_PATH          teaching-labs submodule path
 #   SOURCE_TAGS      candidate tags to promote from, in order (without -<gfx>)
 #   DEST_TAGS        tags to add (without -<gfx>)
+#   VALIDATED_DIGESTS  file of "<repository> <target> <digest>" lines
+#                    (default projects/course-validated-digests.txt)
 #   ALLOW_PRERELEASE_BASE  "true" to accept a vX.Y.Z-rc.N base (default false)
 #   DRY_RUN          "true" to only report what would be tagged
 
@@ -44,28 +54,35 @@ set -euo pipefail
 : "${IMAGE_PREFIX:?}" "${COURSES:?}" "${TARGETS:?}" "${TL_PATH:?}" "${SOURCE_TAGS:?}" "${DEST_TAGS:?}"
 IMAGE_SUFFIX=${IMAGE_SUFFIX:-}
 DEFAULT_TARGET=${DEFAULT_TARGET:-}
+VALIDATED_DIGESTS=${VALIDATED_DIGESTS:-projects/course-validated-digests.txt}
 ALLOW_PRERELEASE_BASE=${ALLOW_PRERELEASE_BASE:-false}
 DRY_RUN=${DRY_RUN:-false}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-LABEL_NS=io.github.amdresearch.auplc
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+
+# shellcheck source=lib-registry.sh
+source "$SCRIPT_DIR/lib-registry.sh"
 
 read -r -a source_tags <<< "$SOURCE_TAGS"
 read -r -a dest_tags <<< "$DEST_TAGS"
 mapfile -t targets < <(jq -r '.[]' <<< "$TARGETS")
 mapfile -t courses < <(jq -c '.[]' <<< "$COURSES")
 
-failed=0
-{
-  echo "### Course image promotion"
-  echo
-  echo "| Image | Target | Source | Digest |"
-  echo "|---|---|---|---|"
-} >> "$summary"
+# validated <repository> <target>: prints the listed digest, if any.
+validated() {
+  if [[ -f "$VALIDATED_DIGESTS" ]]; then
+    sed -e 's/#.*//' "$VALIDATED_DIGESTS" | awk -v r="$1" -v t="$2" '$1 == r && $2 == t { print $3 }'
+  fi
+}
 
+failed=0
+plan=()
+
+# Phase 1: choose a source for every course and target.
 for course in "${courses[@]}"; do
   context=$(jq -r '.context | rtrimstr("/")' <<< "$course")
-  image="$IMAGE_PREFIX/$(jq -r .image <<< "$course")$IMAGE_SUFFIX"
+  repository="$(jq -r .image <<< "$course")$IMAGE_SUFFIX"
+  image="$IMAGE_PREFIX/$repository"
   name=${context##*/}
   tree=$(git -C "$TL_PATH" rev-parse "HEAD:${context#"$TL_PATH"/}")
 
@@ -82,53 +99,96 @@ for course in "${courses[@]}"; do
       continue
     fi
 
-    match=""
-    match_tag=""
-    for tag in "${source_tags[@]}"; do
-      src="$image:$tag-$target"
-      if ! info=$(docker buildx imagetools inspect "$src" --format '{"manifest":{{json .Manifest}},"image":{{json .Image}}}' 2> /dev/null); then
-        echo "  $src: not published"
-        continue
-      fi
-      got_tree=$(jq -r --arg k "$LABEL_NS.course.tree" '.image.config.Labels[$k] // ""' <<< "$info")
-      got_name=$(jq -r --arg k "$LABEL_NS.course.name" '.image.config.Labels[$k] // ""' <<< "$info")
-      got_base=$(jq -r '.image.config.Labels["org.opencontainers.image.base.digest"] // ""' <<< "$info")
-      if [[ "$got_tree" == "$tree" && "$got_name" == "$name" && "$got_base" == "$base_digest" ]]; then
-        match="$image@$(jq -r .manifest.digest <<< "$info")"
-        match_tag=$tag
-        echo "  $src: matches"
-        break
-      fi
-      echo "  $src: tree=${got_tree:-none} name=${got_name:-none} base=${got_base:-none}; want tree=$tree name=$name base=$base_digest"
-    done
-    if [[ -z "$match" ]]; then
-      echo "::error::$image ($target): no tested image matches this commit (course tree $tree, base $base_version). Build it on develop first."
+    pinned=$(validated "$repository" "$target")
+    if [[ $(wc -w <<< "$pinned") -gt 1 ]]; then
+      echo "::error file=$VALIDATED_DIGESTS::$repository $target is listed more than once"
       failed=1
       continue
     fi
+    if [[ -n "$pinned" ]]; then
+      candidates=("$image@$pinned")
+    else
+      candidates=()
+      for tag in "${source_tags[@]}"; do candidates+=("$image:$tag-$target"); done
+    fi
+    echo "$image ($target):"
+    if ! result=$("$SCRIPT_DIR/match-course-image.sh" "$tree" "$name" "$base_digest" "${candidates[@]}"); then
+      echo "::error::$image ($target): registry lookup failed; nothing was promoted"
+      failed=1
+      continue
+    fi
+    while IFS= read -r line; do echo "  $line"; done <<< "$result"
 
-    args=()
+    source=""
+    origin=""
+    if [[ -n "$pinned" ]]; then
+      if read -r _ origin source < <(grep '^match ' <<< "$result"); then
+        origin="validated digest"
+      else
+        echo "::error file=$VALIDATED_DIGESTS::$image ($target): validated digest $pinned is missing or was built from other inputs (course tree $tree, base $base_version)"
+        failed=1
+        continue
+      fi
+    else
+      # A sha-* tag names the exact commit, so its first match wins.
+      if read -r _ origin source < <(grep -E "^match $image:sha-" <<< "$result" | head -1); then
+        :
+      else
+        others=$(grep '^match ' <<< "$result" || true)
+        count=$(awk '{ print $3 }' <<< "$others" | sed '/^$/d' | sort -u | wc -l)
+        if ((count == 1)); then
+          read -r _ origin source <<< "$(head -1 <<< "$others")"
+        elif ((count > 1)); then
+          echo "::error file=$VALIDATED_DIGESTS::$image ($target): candidates built from the same inputs point at different digests; list the digest validated on dev as \"$repository $target <digest>\""
+          failed=1
+          continue
+        else
+          echo "::error::$image ($target): no tested image matches this commit (course tree $tree, base $base_version). Build it on develop first."
+          failed=1
+          continue
+        fi
+      fi
+    fi
+    plan+=("$image $target $source $origin")
+  done
+done
+
+if ((failed)); then
+  echo "::error::Course promotion stopped before writing any tag"
+  exit 1
+fi
+
+# Phase 2: write the tags.
+{
+  echo "### Course image promotion"
+  echo
+  echo "| Image | Target | Source | Digest |"
+  echo "|---|---|---|---|"
+} >> "$summary"
+for entry in "${plan[@]}"; do
+  read -r image target source origin <<< "$entry"
+  args=()
+  for tag in "${dest_tags[@]}"; do
+    args+=(-t "$image:$tag-$target")
+    if [[ "$target" == "$DEFAULT_TARGET" ]]; then
+      args+=(-t "$image:$tag")
+    fi
+  done
+  echo "$source -> ${args[*]}"
+  if [[ "$DRY_RUN" != true ]]; then
+    # --prefer-index=false copies the manifest as is, so the digest stays the
+    # one that was tested instead of being wrapped in a new index.
+    docker buildx imagetools create --prefer-index=false "${args[@]}" "$source"
     for tag in "${dest_tags[@]}"; do
-      args+=(-t "$image:$tag-$target")
-      if [[ "$target" == "$DEFAULT_TARGET" ]]; then
-        args+=(-t "$image:$tag")
+      rc=0
+      got=$(registry_digest "$image:$tag-$target") || rc=$?
+      if ((rc != 0)) || [[ "$got" != "${source#*@}" ]]; then
+        echo "::error::$image:$tag-$target is ${got:-unreadable}, expected ${source#*@}; rerun to finish"
+        failed=1
       fi
     done
-    echo "$match -> ${args[*]}"
-    if [[ "$DRY_RUN" != true ]]; then
-      # --prefer-index=false copies the manifest as is, so the digest stays the
-      # one that was tested instead of being wrapped in a new index.
-      docker buildx imagetools create --prefer-index=false "${args[@]}" "$match"
-      for tag in "${dest_tags[@]}"; do
-        got=$(docker buildx imagetools inspect "$image:$tag-$target" --format '{{json .Manifest}}' | jq -r .digest)
-        if [[ "$got" != "${match#*@}" ]]; then
-          echo "::error::$image:$tag-$target is $got, expected ${match#*@}"
-          failed=1
-        fi
-      done
-    fi
-    echo "| \`$image\` | $target | \`$match_tag-$target\` | \`${match#*@}\` |" >> "$summary"
-  done
+  fi
+  echo "| \`$image\` | $target | ${origin##*:} | \`${source#*@}\` |" >> "$summary"
 done
 
 exit "$failed"
