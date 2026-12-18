@@ -103,6 +103,7 @@ jobs:
       base-gpu: ${{ steps.filter.outputs.base-gpu }}
       registry: ${{ steps.registry.outputs.prefix }}
       is-tag: ${{ steps.check.outputs.is-tag }}
+      release-base-exists: ${{ steps.release-base.outputs.exists }}
       gpu-targets: ${{ steps.config.outputs.targets }}
       gpu-map: ${{ steps.config.outputs.gpu-map }}
       default-gpu-target: ${{ steps.config.outputs.default }}
@@ -167,6 +168,26 @@ jobs:
           fi
           echo "default=${DEFAULT}" >> "$GITHUB_OUTPUT"
           echo "gpu-map=${GPU_MAP}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A final tag whose base images were already promoted from a tested
+      # pre-release (promote-base.yml) skips the base build and only moves the
+      # vX.Y / vX tags, so the release ships the tested base digests.
+      - name: Check for promoted release base
+        id: release-base
+        if: github.ref_type == 'tag'
+        env:
+          BASE_CPU_IMAGE: ${{ steps.names.outputs.base-cpu }}
+          BASE_GPU_IMAGE: ${{ steps.names.outputs.base-gpu }}
+          TARGETS: ${{ steps.config.outputs.targets }}
+        run: .github/scripts/release-base.sh status "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - uses: dorny/paths-filter@v3
         if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
@@ -431,13 +452,16 @@ jobs:
         id: base
         env:
           BASE_RESULT: ${{ needs.build-base-cpu.result }}
+          RELEASE_BASE_EXISTS: ${{ needs.changes.outputs.release-base-exists }}
         run: |
-          # Use the base this run built for the same ref; fall back to latest
-          # when the base job was skipped or the base was not pushed (PRs).
-          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$BASE_RESULT" != success ]]; then
-            REF="latest"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          # Use the base this run built for the same ref, or the promoted
+          # release base a tag run skipped building; fall back to latest when
+          # the base job was skipped or the base was not pushed (PRs).
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/tags/v* &&
+                ( "$BASE_RESULT" == success || "$RELEASE_BASE_EXISTS" == true ) ]]; then
             REF="${GITHUB_REF##*/}"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$BASE_RESULT" != success ]]; then
+            REF="latest"
           elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
             REF="latest"
           else
@@ -461,13 +485,43 @@ jobs:
           provenance: false
 
   # ──────────────────────────────────────────────
+  # Promoted release base (RFC 0001 §3, step 5)
+  # The base was copied from a tested pre-release by promote-base.yml; only
+  # move vX.Y / vX to it instead of rebuilding.
+  # ──────────────────────────────────────────────
+  float-release-base:
+    name: Move Release Base Tags
+    needs: changes
+    if: needs.changes.outputs.release-base-exists == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point vX.Y and vX at the promoted base
+        env:
+          BASE_CPU_IMAGE: ${{ needs.changes.outputs.base-cpu-image }}
+          BASE_GPU_IMAGE: ${{ needs.changes.outputs.base-gpu-image }}
+          TARGETS: ${{ needs.changes.outputs.gpu-targets }}
+        run: .github/scripts/release-base.sh float "$GITHUB_REF_NAME"
+
+  # ──────────────────────────────────────────────
   # Base CPU Image (runs on GitHub Actions)
   # ──────────────────────────────────────────────
   build-base-cpu:
     name: Build Base CPU Image
     needs: changes
     if: |
-      needs.changes.outputs.is-tag == 'true' ||
+      (needs.changes.outputs.is-tag == 'true' && needs.changes.outputs.release-base-exists != 'true') ||
       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-cpu == 'true') ||
       (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-cpu'))
     runs-on: ubuntu-latest
@@ -659,13 +713,16 @@ jobs:
         id: base
         env:
           BASE_RESULT: ${{ needs.build-base-gpu.result }}
+          RELEASE_BASE_EXISTS: ${{ needs.changes.outputs.release-base-exists }}
         run: |
-          # Use the base this run built for the same ref; fall back to latest
-          # when the base job was skipped or the base was not pushed (PRs).
-          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$BASE_RESULT" != success ]]; then
-            REF="latest"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          # Use the base this run built for the same ref, or the promoted
+          # release base a tag run skipped building; fall back to latest when
+          # the base job was skipped or the base was not pushed (PRs).
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/tags/v* &&
+                ( "$BASE_RESULT" == success || "$RELEASE_BASE_EXISTS" == true ) ]]; then
             REF="${GITHUB_REF##*/}"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$BASE_RESULT" != success ]]; then
+            REF="latest"
           elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
             REF="latest"
           else
@@ -699,7 +756,7 @@ jobs:
     name: "Build Base GPU Image (${{ matrix.gpu_target }})"
     needs: changes
     if: |
-      needs.changes.outputs.is-tag == 'true' ||
+      (needs.changes.outputs.is-tag == 'true' && needs.changes.outputs.release-base-exists != 'true') ||
       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-gpu == 'true') ||
       (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-gpu'))
     runs-on: ubuntu-latest
