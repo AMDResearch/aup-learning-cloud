@@ -46,7 +46,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag for images (e.g. v1.2.0)'
+        description: 'Extra development tag for images (e.g. rc1, test-foo); releases come from vX.Y.Z git tags'
         required: false
         default: ''
       images:
@@ -120,6 +120,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+
+      # A manual version becomes a raw tag on every image this run pushes
+      # (hub, code, base GPU, courses; suffixed and the unsuffixed default
+      # alias). Release-shaped and reserved names would overwrite published
+      # releases or branch images, so only free-form development tags are
+      # accepted; releases come from pushed vX.Y.Z tags.
+      - name: Check manual version
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.version != ''
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]]; then
+            echo "::error::version '$VERSION' is not a valid image tag"
+            exit 1
+          fi
+          if [[ "$VERSION" =~ ^[vV]?[0-9]+(\.[0-9]+){0,2}([-+.].*)?$ ]]; then
+            echo "::error::version '$VERSION' looks like a release; push a vX.Y.Z git tag instead (use e.g. rc1 or test-<name> for manual builds)"
+            exit 1
+          fi
+          case "$VERSION" in
+            latest | develop | main | sha-* | pr-*)
+              echo "::error::version '$VERSION' is reserved for automatic tags"
+              exit 1
+              ;;
+          esac
+          echo "Manual version tag: \`$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set registry prefix
         id: registry
@@ -525,10 +551,14 @@ jobs:
   build-base-cpu:
     name: Build Base CPU Image
     needs: changes
+    # Never rebuild over a release base that was promoted from a pre-release,
+    # including from a manual run on the release tag.
     if: |
-      (needs.changes.outputs.is-tag == 'true' && needs.changes.outputs.release-base-exists != 'true') ||
-      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-cpu == 'true') ||
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-cpu'))
+      needs.changes.outputs.release-base-exists != 'true' && (
+        needs.changes.outputs.is-tag == 'true' ||
+        (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-cpu == 'true') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-cpu'))
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -760,10 +790,14 @@ jobs:
   build-base-gpu:
     name: "Build Base GPU Image (${{ matrix.gpu_target }})"
     needs: changes
+    # Never rebuild over a release base that was promoted from a pre-release,
+    # including from a manual run on the release tag.
     if: |
-      (needs.changes.outputs.is-tag == 'true' && needs.changes.outputs.release-base-exists != 'true') ||
-      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-gpu == 'true') ||
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-gpu'))
+      needs.changes.outputs.release-base-exists != 'true' && (
+        needs.changes.outputs.is-tag == 'true' ||
+        (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-gpu == 'true') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-gpu'))
+      )
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
