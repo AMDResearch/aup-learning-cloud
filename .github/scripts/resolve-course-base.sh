@@ -35,6 +35,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib-registry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-registry.sh"
+
 if [[ $# -ne 2 ]]; then
   echo "usage: $0 <course-context> <gpu-target>" >&2
   exit 2
@@ -64,8 +67,13 @@ else
   ref="$registry/auplc-base:$version-$gpu_target"
 fi
 # Pin the digest so a re-pushed tag cannot change the base mid-run.
-if ! digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -er .digest); then
+rc=0
+digest=$(registry_digest "$ref") || rc=$?
+if ((rc == 1)); then
   echo "::error file=$version_file::Base image $ref is not published" >&2
+  exit 1
+elif ((rc != 0)); then
+  echo "::error::Could not look up base image $ref in the registry" >&2
   exit 1
 fi
 
