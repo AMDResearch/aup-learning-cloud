@@ -49,6 +49,12 @@ class CustomFirstUseAuthenticator(FirstUseAuthenticator):
     service_name = "Native"
     login_service = "Native"
     create_users = False
+
+    def get_handlers(self, app):
+        # The AUPLC change-password handler writes to the same SQL store as login.
+        # The inherited handler would take precedence and write to the legacy DBM.
+        return [handler for handler in super().get_handlers(app) if handler[0] != r"/auth/change-password"]
+
     DUMMY_PASSWORD_HASH = b"$2b$12$HxnZoJ.V..l/07wvD0EsOOBq14vGDBJ0ls0k8uKDH/PTVjFK.tXVi"
 
     def normalize_username(self, username):
