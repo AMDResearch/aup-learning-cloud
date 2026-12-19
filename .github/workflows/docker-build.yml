@@ -190,6 +190,8 @@ jobs:
               - 'projects/course-base-version.txt'
             course-workflow:
               - '.github/workflows/docker-build.yml'
+            course-validated:
+              - 'projects/course-validated-digests.txt'
             base-cpu:
               - 'dockerfiles/Base/Dockerfile.cpu'
               - 'runtime/notebook/**'
@@ -224,6 +226,7 @@ jobs:
           SUBMODULE_CHANGED: ${{ steps.filter.outputs.course-submodule }}
           BASE_CHANGED: ${{ steps.filter.outputs.course-base }}
           WORKFLOW_CHANGED: ${{ steps.filter.outputs.course-workflow }}
+          VALIDATED_CHANGED: ${{ steps.filter.outputs.course-validated }}
           OLD_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
           GPU_INPUT: ${{ github.event.inputs.gpu_target }}
         run: |
@@ -235,7 +238,9 @@ jobs:
           fi
 
           CHANGED=null
-          if [[ "$EVENT_NAME" == workflow_dispatch || "$REF_TYPE" == tag || "$WORKFLOW_CHANGED" == true ]]; then
+          # A new validated digest on main re-runs promotion for every course.
+          if [[ "$EVENT_NAME" == workflow_dispatch || "$REF_TYPE" == tag || "$WORKFLOW_CHANGED" == true ||
+                ( "$VALIDATED_CHANGED" == true && "$GITHUB_REF" == refs/heads/main ) ]]; then
             :
           elif [[ "$SUBMODULE_CHANGED" != true ]]; then
             CHANGED='[]'
@@ -877,31 +882,9 @@ jobs:
           COURSE_DIR: ${{ matrix.course.context }}
           GPU_TARGET: ${{ matrix.gpu_target }}
         run: |
-          VERSION_FILE=projects/course-base-version.txt
-          if [[ -f "$COURSE_DIR/base-version.override.txt" ]]; then
-            VERSION_FILE="$COURSE_DIR/base-version.override.txt"
-            echo "::warning file=$VERSION_FILE::Course overrides the base selected in projects/course-base-version.txt"
-          fi
-          if [[ -f "$COURSE_DIR/base-version.txt" ]]; then
-            echo "::warning file=$COURSE_DIR/base-version.txt::Ignored; LC selects the base in projects/course-base-version.txt"
-          fi
-          version=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$VERSION_FILE" | grep -v '^$' || true)
-          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error file=$VERSION_FILE::Set one released AUP Learning Cloud version (vX.Y.Z)"
-            exit 1
-          fi
-          if [[ "$GPU_TARGET" == cpu ]]; then
-            ref="ghcr.io/amdresearch/auplc-default:$version"
-          else
-            ref="ghcr.io/amdresearch/auplc-base:$version-$GPU_TARGET"
-          fi
-          # Build on the digest so a re-pushed tag cannot change the base mid-run.
-          if ! digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -er .digest); then
-            echo "::error file=$VERSION_FILE::Base image $ref is not published"
-            exit 1
-          fi
-          echo "image=$ref@$digest" >> "$GITHUB_OUTPUT"
-          echo "Base image: \`$ref@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          out=$(.github/scripts/resolve-course-base.sh "$COURSE_DIR" "$GPU_TARGET")
+          echo "$out" >> "$GITHUB_OUTPUT"
+          echo "Base image: \`$(sed -n 's/^image=//p' <<< "$out")\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Login to GitHub Container Registry
         if: github.event_name != 'pull_request'
@@ -958,7 +941,14 @@ jobs:
           # Course templates install under /opt/workspace/<COURSE_NAME>; the
           # teaching-labs build scripts name the course after its directory.
           dir=${CONTEXT%/}
-          echo "name=${dir##*/}" >> "$GITHUB_OUTPUT"
+          # promote-courses matches release commits to tested images by the
+          # course directory tree, so a submodule bump that leaves a course
+          # unchanged still matches its earlier image.
+          {
+            echo "name=${dir##*/}"
+            echo "tree=$(git -C projects/aup-teaching-labs rev-parse "HEAD:${dir#projects/aup-teaching-labs/}")"
+            echo "revision=$(git -C projects/aup-teaching-labs rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push ${{ matrix.course.name }} (${{ matrix.gpu_target }}) image
         uses: docker/build-push-action@v6
@@ -970,6 +960,10 @@ jobs:
           labels: |
             ${{ steps.meta-suffixed.outputs.labels }}
             org.opencontainers.image.base.name=${{ steps.base.outputs.image }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+            io.github.amdresearch.auplc.course.name=${{ steps.course.outputs.name }}
+            io.github.amdresearch.auplc.course.tree=${{ steps.course.outputs.tree }}
+            io.github.amdresearch.auplc.teaching-labs.revision=${{ steps.course.outputs.revision }}
           build-args: |
             BASE_IMAGE=${{ steps.base.outputs.image }}
             COURSE_NAME=${{ steps.course.outputs.name }}
@@ -977,17 +971,82 @@ jobs:
           cache-to: type=gha,mode=max,scope=course-${{ matrix.course.image }}-${{ matrix.gpu_target }}
           provenance: false
 
-  # TODO(RFC 0001): promote the develop-tested digests on main and release tags
-  # with `docker buildx imagetools create` (latest / vX.Y.Z, -<gfx> and default
-  # unsuffixed aliases) instead of rebuilding. Until then no course images are
-  # published from main or tags.
+  # main and release tags re-tag the course images tested on develop instead of
+  # rebuilding them (RFC 0001 §3). Each image must match this commit's course
+  # tree and base digest; otherwise the job fails. This runs inside the tag run
+  # so Pack Offline Bundle, which starts when this workflow succeeds, can pull
+  # the vX.Y.Z-<gfx> course images.
   promote-courses:
     name: Promote Course Images
     needs: changes
     if: |
       needs.changes.outputs.course-list != '[]' &&
-      (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+      (github.ref == 'refs/heads/main' || github.ref_type == 'tag') &&
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.images == 'all' || github.event.inputs.images == 'courses')
     runs-on: ubuntu-latest
     steps:
-      - name: Promotion not implemented
-        run: echo "::warning::Course image promotion is not implemented yet; nothing published for ${GITHUB_REF}"
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 2
+
+      - name: Select tags
+        id: tags
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          short=${GITHUB_SHA::7}
+          # Candidates in order: this commit, the develop side of a merge,
+          # then develop and the current main images. Matches on latest and
+          # develop are used only if they agree (see promote-course-images.sh).
+          sources="sha-$short"
+          if parent=$(git rev-parse --verify -q HEAD^2); then
+            sources="$sources sha-${parent::7}"
+          fi
+          sources="$sources develop latest"
+          allow_pre=false
+          if [[ "$REF_TYPE" == tag ]]; then
+            if [[ ! "$REF_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::Release tag $REF_NAME is not vX.Y.Z or vX.Y.Z-<pre-release>"
+              exit 1
+            fi
+            if [[ -n "${BASH_REMATCH[4]}" ]]; then
+              # Pre-releases get only their own tag and may use an rc base.
+              dests=$REF_NAME
+              allow_pre=true
+            else
+              dests="$REF_NAME v${BASH_REMATCH[1]}.${BASH_REMATCH[2]} v${BASH_REMATCH[1]}"
+            fi
+          else
+            dests="latest sha-$short"
+          fi
+          {
+            echo "sources=$sources"
+            echo "dests=$dests"
+            echo "allow-pre=$allow_pre"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote tested course images
+        env:
+          IMAGE_PREFIX: ${{ needs.changes.outputs.registry }}
+          IMAGE_SUFFIX: ${{ needs.changes.outputs.image-name-suffix }}
+          COURSES: ${{ needs.changes.outputs.course-list }}
+          TARGETS: ${{ needs.changes.outputs.course-gpu-targets }}
+          DEFAULT_TARGET: ${{ needs.changes.outputs.course-default-gpu-target }}
+          TL_PATH: projects/aup-teaching-labs
+          SOURCE_TAGS: ${{ steps.tags.outputs.sources }}
+          DEST_TAGS: ${{ steps.tags.outputs.dests }}
+          ALLOW_PRERELEASE_BASE: ${{ steps.tags.outputs.allow-pre }}
+        run: .github/scripts/promote-course-images.sh
