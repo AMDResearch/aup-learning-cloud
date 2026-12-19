@@ -121,31 +121,84 @@ jobs:
         with:
           submodules: true
 
-      # A manual version becomes a raw tag on every image this run pushes
-      # (hub, code, base GPU, courses; suffixed and the unsuffixed default
-      # alias). Release-shaped and reserved names would overwrite published
-      # releases or branch images, so only free-form development tags are
-      # accepted; releases come from pushed vX.Y.Z tags.
-      - name: Check manual version
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.version != ''
+      # The ref name and, on manual runs, the version input become tags on
+      # every image this run pushes (hub, code, base GPU, courses), once with
+      # a -<gfx> suffix and, for the default target, once without. A name
+      # that is release-shaped, reserved for automatic tags or ends in a GPU
+      # target would overwrite a published release, a branch image or another
+      # target's image, so such a run stops here, before anything is built.
+      # Releases come from pushed vX.Y.Z tags.
+      - name: Check tag names
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           VERSION: ${{ github.event.inputs.version }}
         run: |
-          if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]]; then
-            echo "::error::version '$VERSION' is not a valid image tag"
-            exit 1
-          fi
-          if [[ "$VERSION" =~ ^[vV]?[0-9]+(\.[0-9]+){0,2}([-+.].*)?$ ]]; then
-            echo "::error::version '$VERSION' looks like a release; push a vX.Y.Z git tag instead (use e.g. rc1 or test-<name> for manual builds)"
-            exit 1
-          fi
-          case "$VERSION" in
-            latest | develop | main | sha-* | pr-*)
-              echo "::error::version '$VERSION' is reserved for automatic tags"
+          targets=()
+          for f in .github/build-config.json projects/aup-teaching-labs/.github/build-config.json; do
+            if [[ -f "$f" ]]; then
+              mapfile -t -O "${#targets[@]}" targets < <(jq -r '.gpu_targets[]?.name // empty' "$f")
+            fi
+          done
+
+          # target_suffix <name>: prints the GPU target <name> ends in, if any.
+          target_suffix() {
+            local t
+            for t in "${targets[@]}"; do
+              if [[ "$1" == *"-$t" ]]; then
+                echo "$t"
+                return
+              fi
+            done
+          }
+
+          # problem <name>: prints why <name> must not become an image tag.
+          problem() {
+            local t
+            if [[ "$1" =~ ^[vV]?[0-9]+(\.[0-9]+){0,2}([-+.].*)?$ ]]; then
+              echo "looks like a release; releases come from pushed vX.Y.Z git tags"
+            elif [[ "$1" =~ ^(latest|sha-.*|pr-.*)$ ]]; then
+              echo "is reserved for automatic tags"
+            else
+              t=$(target_suffix "$1")
+              if [[ -n "$t" ]]; then
+                echo "ends in the GPU target $t, so the default target's image would replace the $t image"
+              fi
+            fi
+          }
+
+          if [[ "$REF_TYPE" == tag ]]; then
+            t=$(target_suffix "$REF_NAME")
+            if [[ -n "$t" ]]; then
+              echo "::error::Tag '$REF_NAME' ends in the GPU target $t, so the default target's image would replace the $t image"
               exit 1
-              ;;
-          esac
-          echo "Manual version tag: \`$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [[ "$EVENT_NAME" == workflow_dispatch && "$REF_NAME" != main && "$REF_NAME" != develop ]]; then
+            # metadata-action tags branch images with the sanitized branch name.
+            branch=$(sed -E 's/[^A-Za-z0-9._-]+/-/g' <<< "$REF_NAME")
+            why=$(problem "$branch")
+            if [[ -n "$why" ]]; then
+              echo "::error::Images of branch '$REF_NAME' are tagged '$branch', which $why; run from a branch with another name"
+              exit 1
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == workflow_dispatch && -n "$VERSION" ]]; then
+            if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]]; then
+              echo "::error::version '$VERSION' is not a valid image tag"
+              exit 1
+            fi
+            why=$(problem "$VERSION")
+            if [[ -z "$why" && ( "$VERSION" == develop || "$VERSION" == main ) ]]; then
+              why="is reserved for automatic tags"
+            fi
+            if [[ -n "$why" ]]; then
+              echo "::error::version '$VERSION' $why (use e.g. rc1 or test-<name> for manual builds)"
+              exit 1
+            fi
+            echo "Manual version tag: \`$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Set registry prefix
         id: registry
@@ -205,7 +258,10 @@ jobs:
 
       # A final tag whose base images were already promoted from a tested
       # pre-release (promote-base.yml) skips the base build and only moves the
-      # vX.Y / vX tags, so the release ships the tested base digests.
+      # vX.Y / vX tags, so the release ships the tested base digests. Existing
+      # images count only if they equal the images of one vX.Y.Z-<pre> git tag
+      # or were built from this commit by an earlier attempt of this run;
+      # anything else fails the run instead of being released.
       - name: Check for promoted release base
         id: release-base
         if: github.ref_type == 'tag'
@@ -282,6 +338,28 @@ jobs:
             echo "::warning file=$TL_PATH::Submodule has no course build config; skipping course images"
             { echo "list=[]"; echo "targets=[]"; echo "default="; } >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+
+          # Course images are pushed to <registry>/<image> and promoted from
+          # there to latest and vX.Y.Z. A course that used a platform image
+          # name, or the name of another course, would replace that image.
+          BAD=$(jq -r '
+            [.courses[] | {image: (.image // "" | tostring), context: (.context // "" | tostring)}] as $c
+            | ($c[] | select(.image | test("^auplc-[a-z0-9]+(-[a-z0-9]+)*$") | not)
+                | "image \"\(.image)\" must be auplc-<name> in lowercase letters, digits and hyphens"),
+              ($c[] | select(.image | test("^auplc-(hub|base|default|code)(-|$)"))
+                | "image \"\(.image)\" is reserved for a platform image"),
+              ($c | group_by(.image)[] | select(length > 1)
+                | "image \"\(.[0].image)\" is used by \(length) courses"),
+              ($c[] | select((.context | test("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$") | not)
+                    or (.context | split("/") | any(. == "." or . == "..")))
+                | "context \"\(.context)\" must be a relative path inside the submodule")
+          ' "$CONFIG")
+          if [[ -n "$BAD" ]]; then
+            while IFS= read -r line; do
+              echo "::error file=$CONFIG::Course $line"
+            done <<< "$BAD"
+            exit 1
           fi
 
           CHANGED=null
