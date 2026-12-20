@@ -1,0 +1,76 @@
+# Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+name: Promote Release Base
+
+# RFC 0001 §3, step 3: release a base tested as vX.Y.Z-rc.N by copying its
+# images to vX.Y.Z without rebuilding. Run this before pushing the vX.Y.Z git
+# tag; the tag run then finds the base already published, skips the base build
+# and only moves vX.Y and vX.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: 'Tested pre-release (e.g. v0.2.0-rc.1)'
+        required: true
+      to:
+        description: 'Final release (e.g. v0.2.0)'
+        required: true
+      dry_run:
+        description: 'Only print what would be copied'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  promote-base:
+    name: Promote ${{ inputs.from }} to ${{ inputs.to }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy base images
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SUFFIX: ${{ vars.IMAGE_NAME_SUFFIX }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          registry="ghcr.io/${OWNER,,}"
+          export BASE_CPU_IMAGE="$registry/auplc-default$SUFFIX"
+          export BASE_GPU_IMAGE="$registry/auplc-base$SUFFIX"
+          TARGETS=$(jq -c '[.gpu_targets[].name]' .github/build-config.json)
+          export TARGETS
+          .github/scripts/release-base.sh promote "$FROM" "$TO"
+          echo "Promoted \`$FROM\` base images to \`$TO\`" >> "$GITHUB_STEP_SUMMARY"
