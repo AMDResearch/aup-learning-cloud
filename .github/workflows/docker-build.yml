@@ -168,7 +168,13 @@ jobs:
             fi
           }
 
-          if [[ "$REF_TYPE" == tag ]]; then
+          if [[ "$REF_TYPE" == tag && "$EVENT_NAME" != push ]]; then
+            # A tag's images and floating tags (vX.Y, vX) come from its push
+            # run. A manual run on an old tag would publish them again and
+            # move vX.Y / vX back to that release.
+            echo "::error::Manual runs on tag '$REF_NAME' are not supported; re-run its push run or push a new tag"
+            exit 1
+          elif [[ "$REF_TYPE" == tag ]]; then
             t=$(target_suffix "$REF_NAME")
             if [[ -n "$t" ]]; then
               echo "::error::Tag '$REF_NAME' ends in the GPU target $t, so the default target's image would replace the $t image"
@@ -225,7 +231,7 @@ jobs:
       - name: Check if tag push
         id: check
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "is-tag=true" >> "$GITHUB_OUTPUT"
           else
             echo "is-tag=false" >> "$GITHUB_OUTPUT"
@@ -601,7 +607,8 @@ jobs:
   float-release-base:
     name: Move Release Base Tags
     needs: changes
-    if: needs.changes.outputs.release-base-exists == 'true'
+    # Only a tag push moves vX.Y / vX; "Check tag names" also rejects manual runs on tags.
+    if: github.event_name == 'push' && needs.changes.outputs.release-base-exists == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
