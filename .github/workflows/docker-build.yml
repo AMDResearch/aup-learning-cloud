@@ -320,6 +320,10 @@ jobs:
             type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
             type=sha,prefix=sha-
             type=ref,event=branch
+            # Keep the exact tag name: for a pre-release, metadata-action
+            # replaces the semver pattern with {{version}}, which drops the
+            # leading "v" (v0.2.0-rc.1 would only be published as 0.2.0-rc.1).
+            type=ref,event=tag
             type=ref,event=pr
 
       - name: Build and push Hub image
@@ -425,6 +429,10 @@ jobs:
             type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
             type=sha,prefix=sha-
             type=ref,event=branch
+            # Keep the exact tag name: for a pre-release, metadata-action
+            # replaces the semver pattern with {{version}}, which drops the
+            # leading "v" (v0.2.0-rc.1 would only be published as 0.2.0-rc.1).
+            type=ref,event=tag
             type=ref,event=pr
 
       - name: Determine base image tag
@@ -509,6 +517,10 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
             type=ref,event=branch
+            # Keep the exact tag name: for a pre-release, metadata-action
+            # replaces the semver pattern with {{version}}, which drops the
+            # leading "v" (v0.2.0-rc.1 would only be published as 0.2.0-rc.1).
+            type=ref,event=tag
             type=ref,event=pr
 
       - name: Build and push Base CPU image
