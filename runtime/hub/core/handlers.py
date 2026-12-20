@@ -247,9 +247,9 @@ class ChangePasswordHandler(BaseHandler):
         """Process password change."""
         assert self.current_user is not None
         user = self.current_user
-        current_password = self.get_body_argument("current_password", default=None)
-        new_password = self.get_body_argument("new_password", default=None)
-        confirm_password = self.get_body_argument("confirm_password", default=None)
+        current_password = self.get_body_argument("current_password", default=None, strip=False)
+        new_password = self.get_body_argument("new_password", default=None, strip=False)
+        confirm_password = self.get_body_argument("confirm_password", default=None, strip=False)
 
         def _render_error(msg: str):
             return self.render_template(
