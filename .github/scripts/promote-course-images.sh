@@ -38,7 +38,8 @@
 # Environment:
 #   IMAGE_PREFIX     registry and namespace, e.g. ghcr.io/amdresearch
 #   IMAGE_SUFFIX     image name suffix, e.g. "" or "-dev"
-#   COURSES          JSON list of {"image": ..., "context": ...} (contexts include TL_PATH)
+#   COURSES          JSON list of {"image": ..., "context": ...} (contexts include TL_PATH);
+#                    a course's optional "exclude_gpu_targets" skips those targets
 #   TARGETS          JSON list of GPU targets
 #   DEFAULT_TARGET   target that also gets unsuffixed tags
 #   TL_PATH          teaching-labs submodule path
@@ -85,8 +86,13 @@ for course in "${courses[@]}"; do
   image="$IMAGE_PREFIX/$repository"
   name=${context##*/}
   tree=$(git -C "$TL_PATH" rev-parse "HEAD:${context#"$TL_PATH"/}")
+  excluded=$(jq -c '.exclude_gpu_targets // []' <<< "$course")
 
   for target in "${targets[@]}"; do
+    # The course is never built for an excluded target, so there is nothing to promote.
+    if jq -e --arg t "$target" 'index($t) != null' <<< "$excluded" > /dev/null; then
+      continue
+    fi
     if ! base=$("$SCRIPT_DIR/resolve-course-base.sh" "$context" "$target"); then
       failed=1
       continue

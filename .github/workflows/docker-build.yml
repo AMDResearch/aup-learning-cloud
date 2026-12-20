@@ -109,6 +109,7 @@ jobs:
       default-gpu-target: ${{ steps.config.outputs.default }}
       course-list: ${{ steps.courses.outputs.list }}
       course-gpu-targets: ${{ steps.courses.outputs.targets }}
+      course-matrix: ${{ steps.courses.outputs.matrix }}
       course-default-gpu-target: ${{ steps.courses.outputs.default }}
       image-name-suffix: ${{ steps.names.outputs.suffix }}
       hub-image: ${{ steps.names.outputs.hub }}
@@ -299,6 +300,7 @@ jobs:
               - 'projects/course-base-version.txt'
             course-workflow:
               - '.github/workflows/docker-build.yml'
+              - '.github/build-config.json'
             course-validated:
               - 'projects/course-validated-digests.txt'
             base-cpu:
@@ -321,7 +323,9 @@ jobs:
               - 'runtime/hub/frontend/tsconfig.base.json'
               - '.github/build-config.json'
 
-      # Course list, contexts and targets come from the teaching-labs submodule.
+      # The course list and contexts come from the teaching-labs submodule. GPU
+      # targets come from .github/build-config.json here, so every course builds
+      # on every base target except those listed in its exclude_gpu_targets.
       # A submodule bump rebuilds only courses whose context changed between the
       # old and new submodule commits; changing projects/course-base-version.txt
       # rebuilds every course without a base-version.override.txt; manual runs,
@@ -342,15 +346,27 @@ jobs:
           CONFIG="$TL_PATH/.github/build-config.json"
           if [[ ! -f "$CONFIG" ]] || ! jq -e '.courses[0] | type == "object"' "$CONFIG" > /dev/null; then
             echo "::warning file=$TL_PATH::Submodule has no course build config; skipping course images"
-            { echo "list=[]"; echo "targets=[]"; echo "default="; } >> "$GITHUB_OUTPUT"
+            { echo "list=[]"; echo "targets=[]"; echo "matrix=[]"; echo "default="; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           # Course images are pushed to <registry>/<image> and promoted from
           # there to latest and vX.Y.Z. A course that used a platform image
           # name, or the name of another course, would replace that image.
-          BAD=$(jq -r '
-            [.courses[] | {image: (.image // "" | tostring), context: (.context // "" | tostring)}] as $c
+          LC_CONFIG=.github/build-config.json
+          DEFAULT=$(jq -r '.default_gpu_target' "$LC_CONFIG")
+          BAD=$(jq -r --argjson targets "$(jq -c '[.gpu_targets[].name]' "$LC_CONFIG")" --arg default "$DEFAULT" '
+            (.courses[] | select(has("exclude_gpu_targets"))
+              | .name as $n | .exclude_gpu_targets
+              | if type != "array" or any(.[]; type != "string") then
+                  "\($n): exclude_gpu_targets must be a list of GPU target names"
+                else
+                  (.[] | select(. as $t | $targets | index($t) | not)
+                    | "\($n): exclude_gpu_targets names unknown GPU target \"\(.)\""),
+                  (.[] | select(. == $default)
+                    | "\($n): exclude_gpu_targets cannot exclude the default GPU target \"\(.)\"")
+                end),
+            ([.courses[] | {image: (.image // "" | tostring), context: (.context // "" | tostring)}] as $c
             | ($c[] | select(.image | test("^auplc-[a-z0-9]+(-[a-z0-9]+)*$") | not)
                 | "image \"\(.image)\" must be auplc-<name> in lowercase letters, digits and hyphens"),
               ($c[] | select(.image | test("^auplc-(hub|base|default|code)(-|$)"))
@@ -359,7 +375,7 @@ jobs:
                 | "image \"\(.[0].image)\" is used by \(length) courses"),
               ($c[] | select((.context | test("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$") | not)
                     or (.context | split("/") | any(. == "." or . == "..")))
-                | "context \"\(.context)\" must be a relative path inside the submodule")
+                | "context \"\(.context)\" must be a relative path inside the submodule"))
           ' "$CONFIG")
           if [[ -n "$BAD" ]]; then
             while IFS= read -r line; do
@@ -398,11 +414,16 @@ jobs:
               | select($changed == null or any($changed[]; startswith($c + "/"))
                   or ($base_changed == "true" and ($overridden | index($c) | not)))
               | .context = $p + $c]' "$CONFIG")
-          TARGETS=$(jq -c --arg t "$GPU_INPUT" '[.gpu_targets[].name | select($t == "" or $t == "all" or . == $t)]' "$CONFIG")
+          TARGETS=$(jq -c --arg t "$GPU_INPUT" '[.gpu_targets[].name | select($t == "" or $t == "all" or . == $t)]' "$LC_CONFIG")
+          MATRIX=$(jq -c --argjson targets "$TARGETS" '
+            [.[] as $course | $targets[]
+              | select(. as $t | ($course.exclude_gpu_targets // []) | index($t) | not)
+              | {course: $course, gpu_target: .}]' <<< "$LIST")
           {
             echo "list=${LIST}"
             echo "targets=${TARGETS}"
-            echo "default=$(jq -r '.default_gpu_target' "$CONFIG")"
+            echo "matrix=${MATRIX}"
+            echo "default=${DEFAULT}"
           } >> "$GITHUB_OUTPUT"
           echo "Course builds: \`${LIST}\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -1035,15 +1056,14 @@ jobs:
     name: "Build Course: ${{ matrix.course.name }} (${{ matrix.gpu_target }})"
     needs: changes
     if: |
-      needs.changes.outputs.course-list != '[]' &&
+      needs.changes.outputs.course-matrix != '[]' &&
       github.ref != 'refs/heads/main' && github.ref_type != 'tag' &&
       (github.event_name != 'workflow_dispatch' || github.event.inputs.images == 'all' || github.event.inputs.images == 'courses')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        course: ${{ fromJSON(needs.changes.outputs.course-list) }}
-        gpu_target: ${{ fromJSON(needs.changes.outputs.course-gpu-targets) }}
+        include: ${{ fromJSON(needs.changes.outputs.course-matrix) }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4

@@ -48,9 +48,13 @@ robotics). New courses start from `projects/Template`.
 ```
 
 Add `"disk_cleanup": true` if the image is too large for the default runner
-disk. CI builds the course for every GPU target on the base selected in
-`projects/course-base-version.txt` here, or on the release in
+disk. CI builds the course for every GPU target in aup-learning-cloud's
+`.github/build-config.json` (the same targets as the base images) on the base
+selected in `projects/course-base-version.txt` here, or on the release in
 `projects/<NAME>/base-version.override.txt` if the course cannot use it yet.
+Add `"exclude_gpu_targets": ["<gfx>", ...]` for targets the course cannot run
+on, or targets missing from the release named in its override; the default
+GPU target cannot be excluded.
 
 ## Makefile target (mirror cv/dl)
 
