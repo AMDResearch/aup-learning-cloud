@@ -48,7 +48,8 @@ robotics). New courses start from `projects/Template`.
 ```
 
 Add `"disk_cleanup": true` if the image is too large for the default runner
-disk. CI builds the course for every GPU target in aup-learning-cloud's
+disk in the teaching-labs course CI (aup-learning-cloud frees disk for every
+course build). CI builds the course for every GPU target in aup-learning-cloud's
 `.github/build-config.json` (the same targets as the base images) on the base
 selected in `projects/course-base-version.txt` here, or on the release in
 `projects/<NAME>/base-version.override.txt` if the course cannot use it yet.

@@ -1070,8 +1070,10 @@ jobs:
         with:
           submodules: true
 
+      # Every course unpacks the ROCm 10.2 base (tens of GB). Smaller runners,
+      # such as those of private deploy forks, run out of disk without
+      # cleanup, so clean up for every course, not only disk_cleanup ones.
       - name: Free disk space
-        if: matrix.course.disk_cleanup == true
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -1081,6 +1083,9 @@ jobs:
           large-packages: true
           docker-images: true
           swap-storage: false
+
+      - name: Show free disk space
+        run: df -h / /var/lib/docker 2>/dev/null || df -h /
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
