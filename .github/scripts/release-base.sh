@@ -29,10 +29,17 @@
 #       written. Destinations that already point at the source digest are
 #       skipped, so an interrupted run can be repeated.
 #   release-base.sh status <tag>
-#       Print exists=true when every base image for <tag> is already published
-#       (promoted before the tag was pushed), exists=false when none is. Fails
-#       when only some are, or when the registry cannot be read, so a tag run
-#       never rebuilds over a promoted base.
+#       Print exists=true when the base images for <tag> are already published
+#       and need no build, exists=false when the tag run must build them.
+#       Published images are accepted only as what they can be shown to be:
+#         - every image equals the image of one vX.Y.Z-<pre> git tag, i.e. the
+#           base was copied by `promote`: exists=true;
+#         - every image was built from this commit (GITHUB_SHA) by an earlier
+#           attempt of the tag run: exists=true when the set is complete,
+#           exists=false when it is not (the run then rebuilds it).
+#       Anything else fails: an incomplete promotion, images built from another
+#       commit, or a registry that cannot be read. A tag run therefore neither
+#       rebuilds over a promoted base nor releases one of unknown origin.
 #   release-base.sh float <vX.Y.Z>
 #       Point vX.Y and vX at the published vX.Y.Z base images.
 #
@@ -41,6 +48,9 @@
 #   BASE_GPU_IMAGE   e.g. ghcr.io/amdresearch/auplc-base
 #   TARGETS          JSON list of GPU targets
 #   DRY_RUN          "true" to only print the copies
+#   GITHUB_SHA       (status) commit of the tag run
+#   PRERELEASE_TAGS  (status) space-separated pre-release tags to compare with,
+#                    instead of the vX.Y.Z-* git tags on origin
 
 set -euo pipefail
 
@@ -87,6 +97,36 @@ found() {
   if ((rc == 2)); then exit 1; fi
   printf -v "$2" '%s' "$d"
   return "$rc"
+}
+
+# prereleases <vX.Y.Z>: prints the pre-release git tags of that version on
+# origin, newest first. PRERELEASE_TAGS, when set, replaces the lookup.
+prereleases() {
+  local tag=$1 out
+  if [[ -n "${PRERELEASE_TAGS+set}" ]]; then
+    out=$(tr ' ' '\n' <<< "$PRERELEASE_TAGS")
+  elif ! out=$(git ls-remote --tags --refs origin "refs/tags/$tag-*"); then
+    echo "::error::Could not list the pre-release tags of $tag on origin" >&2
+    return 1
+  fi
+  while read -r pre; do
+    pre=${pre##*refs/tags/}
+    if [[ "$pre" =~ $pre_re && "$pre" == "$tag"-* ]]; then echo "$pre"; fi
+  done <<< "$out" | sort -rV
+}
+
+# revision <ref> <var>: sets <var> to the commit the image was built from
+# (org.opencontainers.image.revision, set by docker/metadata-action), or to ""
+# when it has none; exits the script when the image cannot be read.
+revision() {
+  local rc=0 out
+  out=$(registry_inspect "$1" '{{json .Image}}') || rc=$?
+  if ((rc != 0)); then
+    echo "::error::Could not read the image config of $1; stopping without changes" >&2
+    exit 1
+  fi
+  out=$(jq -r '.config.Labels["org.opencontainers.image.revision"] // ""' <<< "$out" 2> /dev/null) || out=""
+  printf -v "$2" '%s' "$out"
 }
 
 # copy <repo> <digest> <dest-tag>...: add tags to the exact source manifest.
@@ -158,24 +198,71 @@ case "$cmd" in
       echo "exists=false"
       exit 0
     fi
-    found=0
+    present=()
     total=0
     _digest=""
     while read -r repo t; do
       total=$((total + 1))
       if found "$repo:$t" _digest; then
-        found=$((found + 1))
+        present+=("$repo $t $_digest")
       else
         echo "  $repo:$t: not published" >&2
       fi
     done < <(images "$tag")
-    if ((found == total)); then
-      echo "exists=true"
-    elif ((found == 0)); then
+    if ((${#present[@]} == 0)); then
       echo "exists=false"
-    else
-      echo "::error::Only $found of $total base images for $tag exist; finish Promote Release Base or remove them before tagging" >&2
+      exit 0
+    fi
+
+    # Published images are trusted only for what they are. First: copies of
+    # one pre-release, the result of Promote Release Base.
+    pres=$(prereleases "$tag")
+    source_pre=""
+    got=""
+    for pre in $pres; do
+      same=1
+      for entry in "${present[@]}"; do
+        read -r repo t want <<< "$entry"
+        got=""
+        found "$repo:$pre${t#"$tag"}" got || true
+        if [[ "$got" != "$want" ]]; then
+          same=0
+          break
+        fi
+      done
+      if ((same)); then
+        source_pre=$pre
+        break
+      fi
+    done
+    if [[ -n "$source_pre" ]]; then
+      if ((${#present[@]} == total)); then
+        echo "  $tag base images are the $source_pre images, copied unchanged" >&2
+        echo "exists=true"
+        exit 0
+      fi
+      echo "::error::Only ${#present[@]} of $total base images for $tag were copied from $source_pre; finish Promote Release Base before tagging" >&2
       exit 1
+    fi
+
+    # Second: images an earlier attempt of this tag run built from this commit.
+    # A complete set is kept, so a rerun does not change the release digests;
+    # an incomplete one is rebuilt.
+    rev=""
+    for entry in "${present[@]}"; do
+      read -r repo t want <<< "$entry"
+      revision "$repo@$want" rev
+      if [[ -z "${GITHUB_SHA:-}" || "$rev" != "$GITHUB_SHA" ]]; then
+        echo "::error::$repo:$t ($want, built from ${rev:-an unknown commit}) is neither a copy of a $tag pre-release nor built from this commit; remove the $tag base images or publish them with Promote Release Base before releasing" >&2
+        exit 1
+      fi
+    done
+    if ((${#present[@]} == total)); then
+      echo "  $tag base images were built from this commit by an earlier attempt" >&2
+      echo "exists=true"
+    else
+      echo "  ${#present[@]} of $total $tag base images were built from this commit by an earlier attempt; rebuilding" >&2
+      echo "exists=false"
     fi
     ;;
   float)
