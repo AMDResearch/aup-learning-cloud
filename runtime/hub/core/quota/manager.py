@@ -84,6 +84,13 @@ class QuotaManager:
             inspector = inspect(engine)
             columns = {col["name"] for col in inspector.get_columns(UsageSession.__tablename__)}
             added_column = False
+            if "gpu_count" not in columns:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE {UsageSession.__tablename__} ADD COLUMN gpu_count INTEGER NOT NULL DEFAULT 1"
+                        )
+                    )
             if "accelerator_type" not in columns:
                 with engine.begin() as conn:
                     conn.execute(
@@ -122,6 +129,7 @@ class QuotaManager:
         runtime_minutes: int,
         quota_rates: dict[str, int],
         default_quota: int = 0,
+        gpu_count: int = 1,
     ) -> tuple[bool, str, int]:
         """
         Check if user can start a container based on quota.
@@ -146,7 +154,7 @@ class QuotaManager:
             return (True, "Unlimited quota", 0)
 
         # Calculate estimated cost
-        rate = quota_rates.get(accelerator_type, quota_rates.get("cpu", 1))
+        rate = quota_rates.get(accelerator_type, quota_rates.get("cpu", 1)) * gpu_count
         estimated_cost = runtime_minutes * rate
 
         if balance <= 0:
@@ -309,7 +317,9 @@ class QuotaManager:
 
             return balance_after
 
-    def start_session(self, username: str, resource_type: str, accelerator_type: str | None = None) -> int:
+    def start_session(
+        self, username: str, resource_type: str, accelerator_type: str | None = None, gpu_count: int = 1
+    ) -> int:
         """Start a usage session and return session ID."""
         username = username.lower()
         with session_scope() as session:
@@ -317,6 +327,7 @@ class QuotaManager:
                 username=username,
                 resource_type=resource_type,
                 accelerator_type=accelerator_type,
+                gpu_count=gpu_count,
                 start_time=datetime.now(),
                 status="active",
             )
@@ -382,7 +393,7 @@ class QuotaManager:
             if quota_rates is not None:
                 # Calculate and deduct quota
                 accelerator_key = usage_session.accelerator_type or usage_session.resource_type
-                rate = quota_rates.get(accelerator_key, quota_rates.get("cpu", 1))
+                rate = quota_rates.get(accelerator_key, quota_rates.get("cpu", 1)) * usage_session.gpu_count
                 quota_consumed = duration_minutes * rate
                 usage_session.quota_consumed = quota_consumed
 

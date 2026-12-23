@@ -96,6 +96,7 @@ new_case() {
   case_trusted_domains=
   case_code_exit_status=
   case_nginx_exit_status=
+  case_disable_ai_features=
 }
 
 start_launcher() {
@@ -108,6 +109,8 @@ start_launcher() {
 
   PATH="$fake_bin:$SYSTEM_PATH" \
     HOME="$current_case/home" \
+    XDG_DATA_HOME='' \
+    AUPLC_CODE_DISABLE_AI_FEATURES="$case_disable_ai_features" \
     NPM_CONFIG_PREFIX="$current_case/npm" \
     PIXI_HOME="$current_case/pixi" \
     PORT="$case_public_port" \

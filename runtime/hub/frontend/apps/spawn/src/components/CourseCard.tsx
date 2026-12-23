@@ -49,7 +49,12 @@ function formatResourceTag(resource: Resource): string {
   const memNum = parseFloat(req.memory);
   if (memNum > 0) parts.push(req.memory.replace('Gi', 'GB'));
   if (req['amd.com/gpu']) {
-    parts.push(`1 ${resource.metadata?.accelerator ?? 'GPU'}`);
+    const counts = Object.values(resource.metadata?.acceleratorOverrides ?? {})
+      .flatMap(override => override.gpuCounts ?? []);
+    const label = counts.length > 0
+      ? `${Math.min(Number(req['amd.com/gpu']), ...counts)}–${Math.max(Number(req['amd.com/gpu']), ...counts)}`
+      : req['amd.com/gpu'];
+    parts.push(`${label} ${resource.metadata?.accelerator ?? 'GPU'}`);
   }
   if (req['amd.com/npu']) {
     parts.push('1 NPU');

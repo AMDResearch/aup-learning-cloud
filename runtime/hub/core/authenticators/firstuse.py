@@ -49,6 +49,12 @@ class CustomFirstUseAuthenticator(FirstUseAuthenticator):
     service_name = "Native"
     login_service = "Native"
     create_users = False
+
+    def get_handlers(self, app):
+        # The AUPLC change-password handler writes to the same SQL store as login.
+        # The inherited handler would take precedence and write to the legacy DBM.
+        return [handler for handler in super().get_handlers(app) if handler[0] != r"/auth/change-password"]
+
     DUMMY_PASSWORD_HASH = b"$2b$12$HxnZoJ.V..l/07wvD0EsOOBq14vGDBJ0ls0k8uKDH/PTVjFK.tXVi"
 
     def normalize_username(self, username):
@@ -60,10 +66,15 @@ class CustomFirstUseAuthenticator(FirstUseAuthenticator):
     async def add_user(self, user):
         """Assign the native default group at login so Home shows resources."""
         super().add_user(user)
+        db = getattr(user, "db", None)
+        if db is None:
+            # At startup JupyterHub passes database rows (orm.User), which have no
+            # session. Groups are assigned when the user is created and at spawn.
+            return
         try:
             from core.groups import ensure_user_group_membership
 
-            await ensure_user_group_membership(user, user.db)
+            await ensure_user_group_membership(user, db)
         except Exception:
             self.log.warning("Failed to ensure group membership for %s at login", user.name, exc_info=True)
 

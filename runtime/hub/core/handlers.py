@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlunparse
@@ -246,9 +247,9 @@ class ChangePasswordHandler(BaseHandler):
         """Process password change."""
         assert self.current_user is not None
         user = self.current_user
-        current_password = self.get_body_argument("current_password", default=None)
-        new_password = self.get_body_argument("new_password", default=None)
-        confirm_password = self.get_body_argument("confirm_password", default=None)
+        current_password = self.get_body_argument("current_password", default=None, strip=False)
+        new_password = self.get_body_argument("new_password", default=None, strip=False)
+        confirm_password = self.get_body_argument("confirm_password", default=None, strip=False)
 
         def _render_error(msg: str):
             return self.render_template(
@@ -1243,6 +1244,10 @@ class GitSpawnHandler(BaseHandler):
             if accelerator not in config.accelerators:
                 raise web.HTTPError(400, f"Unknown accelerator: '{accelerator}'")
             params.append(("accelerator", accelerator))
+        if gpu_count := self.get_argument("gpu_count", ""):
+            if not re.fullmatch(r"[1-9][0-9]*", gpu_count):
+                raise web.HTTPError(400, "GPU count must be a positive integer")
+            params.append(("gpu_count", gpu_count))
 
         spawn_url = self.hub.base_url + "spawn?" + urlencode(params)
         self.redirect(spawn_url)

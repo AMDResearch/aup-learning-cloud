@@ -16,9 +16,9 @@ MIRROR_PREFIX ?=
 MIRROR_PIP ?=
 MIRROR_NPM ?=
 
-# GPU target architecture (short AMD apt-repo name; e.g. gfx110x, gfx1150,
-# gfx1151, gfx1152, gfx120x). Dockerfile.rocm maps this to the corresponding pip
-# wheel path (gfx110X-all / gfx120X-all for the RDNA 3 / RDNA 4 buckets).
+# GPU target architecture (image-tag bucket; e.g. gfx110x, gfx1150, gfx1151,
+# gfx1152, gfx1153, gfx120x). Dockerfile.rocm expands gfx110x / gfx120x to the
+# concrete ROCm 10 ISAs (gfx1100..1103 and gfx1200/gfx1201).
 GPU_TARGET ?= gfx1151
 
 ROCM_SDK_TARGET ?= $(GPU_TARGET)
@@ -31,7 +31,7 @@ CODE_GPU_BASE_IMAGE ?= ghcr.io/amdresearch/auplc-base:latest-$(GPU_TARGET)
 BUILD_ARGS :=
 ifneq ($(MIRROR_PREFIX),)
   BUILD_ARGS += --build-arg NODE_IMAGE=$(MIRROR_PREFIX)/docker.io/library/node:20-alpine
-  BUILD_ARGS += --build-arg HUB_IMAGE=$(MIRROR_PREFIX)/quay.io/jupyterhub/k8s-hub:4.3.3
+  BUILD_ARGS += --build-arg HUB_IMAGE=$(MIRROR_PREFIX)/quay.io/jupyterhub/k8s-hub:4.5.0
 endif
 ifneq ($(MIRROR_PIP),)
   BUILD_ARGS += --build-arg PIP_INDEX_URL=$(MIRROR_PIP)
@@ -83,7 +83,7 @@ hub:
 		echo "-------------------------------------------";
 
 	cd Hub && NODE_IMAGE="$(if $(MIRROR_PREFIX),$(MIRROR_PREFIX)/docker.io/library/node:20-alpine,)" \
-		HUB_IMAGE="$(if $(MIRROR_PREFIX),$(MIRROR_PREFIX)/quay.io/jupyterhub/k8s-hub:4.3.3,)" \
+		HUB_IMAGE="$(if $(MIRROR_PREFIX),$(MIRROR_PREFIX)/quay.io/jupyterhub/k8s-hub:4.5.0,)" \
 		PIP_INDEX_URL="$(MIRROR_PIP)" \
 		NPM_REGISTRY="$(MIRROR_NPM)" \
 		bash ./build.sh
@@ -118,43 +118,40 @@ code-gpu:
 	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/auplc-code-gpu:latest
 
 # --- Course Images ---
+# Course images build from the aup-teaching-labs submodule, with the same
+# contexts as the build-courses job in .github/workflows/docker-build.yml
+# (listed in the submodule's .github/build-config.json).
+TEACHING_LABS := ../projects/aup-teaching-labs
+
 courses: cv dl llm physim
 
-cv:
+# $(1) display name, $(2) image name, $(3) context under $(TEACHING_LABS)
+define build-course
 	@echo "-------------------------------------------"; \
-		echo "Building CV Course Image..."; \
+		echo "Building $(1) Course Image..."; \
 		echo "-------------------------------------------";
 
-	cd Courses/CV && BASE_IMAGE=$(GPU_BASE_IMAGE) bash ./build.sh
-	docker tag ghcr.io/amdresearch/auplc-cv:latest ghcr.io/amdresearch/auplc-cv:latest-$(GPU_TARGET)
-	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/auplc-cv:latest
+	@if [ ! -f "$(TEACHING_LABS)/$(3)/Dockerfile" ]; then \
+		echo "$(TEACHING_LABS)/$(3)/Dockerfile not found; run: git submodule update --init projects/aup-teaching-labs" >&2; \
+		exit 1; \
+	fi
+	docker build --build-arg BASE_IMAGE=$(GPU_BASE_IMAGE) --build-arg COURSE_NAME=$(notdir $(3)) \
+		-t ghcr.io/amdresearch/$(2):latest $(TEACHING_LABS)/$(3)
+	docker tag ghcr.io/amdresearch/$(2):latest ghcr.io/amdresearch/$(2):latest-$(GPU_TARGET)
+	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/$(2):latest
+endef
+
+cv:
+	$(call build-course,CV,auplc-cv,projects/CV)
 
 dl:
-	@echo "-------------------------------------------"; \
-		echo "Building DL Course Image..."; \
-		echo "-------------------------------------------";
-
-	cd Courses/DL && BASE_IMAGE=$(GPU_BASE_IMAGE) bash ./build.sh
-	docker tag ghcr.io/amdresearch/auplc-dl:latest ghcr.io/amdresearch/auplc-dl:latest-$(GPU_TARGET)
-	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/auplc-dl:latest
+	$(call build-course,DL,auplc-dl,projects/DL)
 
 llm:
-	@echo "-------------------------------------------"; \
-		echo "Building LLM Course Image..."; \
-		echo "-------------------------------------------";
-
-	cd Courses/LLM && BASE_IMAGE=$(GPU_BASE_IMAGE) bash ./build.sh
-	docker tag ghcr.io/amdresearch/auplc-llm:latest ghcr.io/amdresearch/auplc-llm:latest-$(GPU_TARGET)
-	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/auplc-llm:latest
+	$(call build-course,LLM,auplc-llm,projects/LLM)
 
 physim:
-	@echo "-------------------------------------------"; \
-		echo "Building PhySim Course Image..."; \
-		echo "-------------------------------------------";
-
-	cd Courses/PhySim && BASE_IMAGE=$(GPU_BASE_IMAGE) bash ./build.sh
-	docker tag ghcr.io/amdresearch/auplc-physim:latest ghcr.io/amdresearch/auplc-physim:latest-$(GPU_TARGET)
-	$(MAKE) save-image IMAGE=ghcr.io/amdresearch/auplc-physim:latest
+	$(call build-course,PhySim,auplc-physim,projects/Physical-AI/Physical-Simulation/Genesis-Simulation)
 
 # --- Export Images ---
 save-image:

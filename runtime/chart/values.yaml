@@ -180,7 +180,7 @@ hub:
   extraVolumeMounts: []
   image:
     name: quay.io/jupyterhub/k8s-hub
-    tag: "4.3.3"
+    tag: "4.5.0"
     pullPolicy:
     pullSecrets: []
   resources: {}
@@ -350,7 +350,7 @@ proxy:
       # tag is automatically bumped to new patch versions by the
       # watch-dependencies.yaml workflow.
       #
-      tag: "5.2.0" # https://github.com/jupyterhub/configurable-http-proxy/tags
+      tag: "5.4.0" # https://github.com/jupyterhub/configurable-http-proxy/tags
       pullPolicy:
       pullSecrets: []
     extraCommandLineFlags: []
@@ -460,7 +460,7 @@ proxy:
         type: "RuntimeDefault"
     image:
       name: quay.io/jupyterhub/k8s-secret-sync
-      tag: "4.3.3"
+      tag: "4.5.0"
       pullPolicy:
       pullSecrets: []
     resources: {}
@@ -500,7 +500,7 @@ singleuser:
   networkTools:
     image:
       name: quay.io/jupyterhub/k8s-network-tools
-      tag: "4.3.3"
+      tag: "4.5.0"
       pullPolicy:
       pullSecrets: []
     resources: {}
@@ -553,7 +553,7 @@ singleuser:
       subPath:
   image:
     name: quay.io/jupyterhub/k8s-singleuser-sample
-    tag: "4.3.3"
+    tag: "4.5.0"
     pullPolicy:
     pullSecrets: []
   startTimeout: 300
@@ -783,7 +783,7 @@ prePuller:
     # image and the configuration below relates to the hook-image-awaiter Job
     image:
       name: quay.io/jupyterhub/k8s-image-awaiter
-      tag: "4.3.3"
+      tag: "4.5.0"
       pullPolicy:
       pullSecrets: []
     containerSecurityContext:

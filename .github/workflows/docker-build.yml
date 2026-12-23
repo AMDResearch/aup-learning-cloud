@@ -33,7 +33,7 @@ on:
       - '.github/workflows/docker-build.yml'
       - '.github/build-config.json'
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, feature/course-migration]
     paths:
       - 'dockerfiles/**'
       - 'runtime/hub/**'
@@ -46,7 +46,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag for images (e.g. v1.2.0)'
+        description: 'Extra development tag for images (e.g. rc1, test-foo); releases come from vX.Y.Z git tags'
         required: false
         default: ''
       images:
@@ -74,6 +74,7 @@ on:
           - gfx1150
           - gfx1151
           - gfx1152
+          - gfx1153
           - gfx120x
 
 # Build matrix is defined in .github/build-config.json
@@ -102,10 +103,14 @@ jobs:
       base-gpu: ${{ steps.filter.outputs.base-gpu }}
       registry: ${{ steps.registry.outputs.prefix }}
       is-tag: ${{ steps.check.outputs.is-tag }}
+      release-base-exists: ${{ steps.release-base.outputs.exists }}
       gpu-targets: ${{ steps.config.outputs.targets }}
       gpu-map: ${{ steps.config.outputs.gpu-map }}
       default-gpu-target: ${{ steps.config.outputs.default }}
-      course-list: ${{ steps.config.outputs.courses }}
+      course-list: ${{ steps.courses.outputs.list }}
+      course-gpu-targets: ${{ steps.courses.outputs.targets }}
+      course-matrix: ${{ steps.courses.outputs.matrix }}
+      course-default-gpu-target: ${{ steps.courses.outputs.default }}
       image-name-suffix: ${{ steps.names.outputs.suffix }}
       hub-image: ${{ steps.names.outputs.hub }}
       code-cpu-image: ${{ steps.names.outputs.code-cpu }}
@@ -114,6 +119,93 @@ jobs:
       base-gpu-image: ${{ steps.names.outputs.base-gpu }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      # The ref name and, on manual runs, the version input become tags on
+      # every image this run pushes (hub, code, base GPU, courses), once with
+      # a -<gfx> suffix and, for the default target, once without. A name
+      # that is release-shaped, reserved for automatic tags or ends in a GPU
+      # target would overwrite a published release, a branch image or another
+      # target's image, so such a run stops here, before anything is built.
+      # Releases come from pushed vX.Y.Z tags.
+      - name: Check tag names
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          targets=()
+          for f in .github/build-config.json projects/aup-teaching-labs/.github/build-config.json; do
+            if [[ -f "$f" ]]; then
+              mapfile -t -O "${#targets[@]}" targets < <(jq -r '.gpu_targets[]?.name // empty' "$f")
+            fi
+          done
+
+          # target_suffix <name>: prints the GPU target <name> ends in, if any.
+          target_suffix() {
+            local t
+            for t in "${targets[@]}"; do
+              if [[ "$1" == *"-$t" ]]; then
+                echo "$t"
+                return
+              fi
+            done
+          }
+
+          # problem <name>: prints why <name> must not become an image tag.
+          problem() {
+            local t
+            if [[ "$1" =~ ^[vV]?[0-9]+(\.[0-9]+){0,2}([-+.].*)?$ ]]; then
+              echo "looks like a release; releases come from pushed vX.Y.Z git tags"
+            elif [[ "$1" =~ ^(latest|sha-.*|pr-.*)$ ]]; then
+              echo "is reserved for automatic tags"
+            else
+              t=$(target_suffix "$1")
+              if [[ -n "$t" ]]; then
+                echo "ends in the GPU target $t, so the default target's image would replace the $t image"
+              fi
+            fi
+          }
+
+          if [[ "$REF_TYPE" == tag && "$EVENT_NAME" != push ]]; then
+            # A tag's images and floating tags (vX.Y, vX) come from its push
+            # run. A manual run on an old tag would publish them again and
+            # move vX.Y / vX back to that release.
+            echo "::error::Manual runs on tag '$REF_NAME' are not supported; re-run its push run or push a new tag"
+            exit 1
+          elif [[ "$REF_TYPE" == tag ]]; then
+            t=$(target_suffix "$REF_NAME")
+            if [[ -n "$t" ]]; then
+              echo "::error::Tag '$REF_NAME' ends in the GPU target $t, so the default target's image would replace the $t image"
+              exit 1
+            fi
+          elif [[ "$EVENT_NAME" == workflow_dispatch && "$REF_NAME" != main && "$REF_NAME" != develop ]]; then
+            # metadata-action tags branch images with the sanitized branch name.
+            branch=$(sed -E 's/[^A-Za-z0-9._-]+/-/g' <<< "$REF_NAME")
+            why=$(problem "$branch")
+            if [[ -n "$why" ]]; then
+              echo "::error::Images of branch '$REF_NAME' are tagged '$branch', which $why; run from a branch with another name"
+              exit 1
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == workflow_dispatch && -n "$VERSION" ]]; then
+            if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]]; then
+              echo "::error::version '$VERSION' is not a valid image tag"
+              exit 1
+            fi
+            why=$(problem "$VERSION")
+            if [[ -z "$why" && ( "$VERSION" == develop || "$VERSION" == main ) ]]; then
+              why="is reserved for automatic tags"
+            fi
+            if [[ -n "$why" ]]; then
+              echo "::error::version '$VERSION' $why (use e.g. rc1 or test-<name> for manual builds)"
+              exit 1
+            fi
+            echo "Manual version tag: \`$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Set registry prefix
         id: registry
@@ -140,7 +232,7 @@ jobs:
       - name: Check if tag push
         id: check
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "is-tag=true" >> "$GITHUB_OUTPUT"
           else
             echo "is-tag=false" >> "$GITHUB_OUTPUT"
@@ -152,7 +244,6 @@ jobs:
           CONFIG='.github/build-config.json'
           ALL_NAMES=$(jq -c '[.gpu_targets[].name]' "$CONFIG")
           DEFAULT=$(jq -r '.default_gpu_target' "$CONFIG")
-          COURSES=$(jq -c '.courses' "$CONFIG")
           GPU_MAP=$(jq -c '.gpu_targets' "$CONFIG")
 
           INPUT="${{ github.event.inputs.gpu_target }}"
@@ -162,8 +253,30 @@ jobs:
             echo "targets=${ALL_NAMES}" >> "$GITHUB_OUTPUT"
           fi
           echo "default=${DEFAULT}" >> "$GITHUB_OUTPUT"
-          echo "courses=${COURSES}" >> "$GITHUB_OUTPUT"
           echo "gpu-map=${GPU_MAP}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A final tag whose base images were already promoted from a tested
+      # pre-release (promote-base.yml) skips the base build and only moves the
+      # vX.Y / vX tags, so the release ships the tested base digests. Existing
+      # images count only if they equal the images of one vX.Y.Z-<pre> git tag
+      # or were built from this commit by an earlier attempt of this run;
+      # anything else fails the run instead of being released.
+      - name: Check for promoted release base
+        id: release-base
+        if: github.ref_type == 'tag'
+        env:
+          BASE_CPU_IMAGE: ${{ steps.names.outputs.base-cpu }}
+          BASE_GPU_IMAGE: ${{ steps.names.outputs.base-gpu }}
+          TARGETS: ${{ steps.config.outputs.targets }}
+        run: .github/scripts/release-base.sh status "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - uses: dorny/paths-filter@v3
         if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
@@ -178,9 +291,18 @@ jobs:
               - 'runtime/code-server/**'
               - 'runtime/shared/**'
             courses:
-              - 'dockerfiles/Courses/**'
-              - 'dockerfiles/Base/**'
-              - 'projects/**'
+              - 'projects/aup-teaching-labs'
+              - 'projects/course-base-version.txt'
+              - '.github/workflows/docker-build.yml'
+            course-submodule:
+              - 'projects/aup-teaching-labs'
+            course-base:
+              - 'projects/course-base-version.txt'
+            course-workflow:
+              - '.github/workflows/docker-build.yml'
+              - '.github/build-config.json'
+            course-validated:
+              - 'projects/course-validated-digests.txt'
             base-cpu:
               - 'dockerfiles/Base/Dockerfile.cpu'
               - 'runtime/notebook/**'
@@ -200,6 +322,110 @@ jobs:
               - 'runtime/pnpm-workspace.yaml'
               - 'runtime/hub/frontend/tsconfig.base.json'
               - '.github/build-config.json'
+
+      # The course list and contexts come from the teaching-labs submodule. GPU
+      # targets come from .github/build-config.json here, so every course builds
+      # on every base target except those listed in its exclude_gpu_targets.
+      # A submodule bump rebuilds only courses whose context changed between the
+      # old and new submodule commits; changing projects/course-base-version.txt
+      # rebuilds every course without a base-version.override.txt; manual runs,
+      # tags and workflow edits select all.
+      - name: Select course builds
+        id: courses
+        env:
+          TL_PATH: projects/aup-teaching-labs
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SUBMODULE_CHANGED: ${{ steps.filter.outputs.course-submodule }}
+          BASE_CHANGED: ${{ steps.filter.outputs.course-base }}
+          WORKFLOW_CHANGED: ${{ steps.filter.outputs.course-workflow }}
+          VALIDATED_CHANGED: ${{ steps.filter.outputs.course-validated }}
+          OLD_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GPU_INPUT: ${{ github.event.inputs.gpu_target }}
+        run: |
+          CONFIG="$TL_PATH/.github/build-config.json"
+          if [[ ! -f "$CONFIG" ]] || ! jq -e '.courses[0] | type == "object"' "$CONFIG" > /dev/null; then
+            echo "::warning file=$TL_PATH::Submodule has no course build config; skipping course images"
+            { echo "list=[]"; echo "targets=[]"; echo "matrix=[]"; echo "default="; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Course images are pushed to <registry>/<image> and promoted from
+          # there to latest and vX.Y.Z. A course that used a platform image
+          # name, or the name of another course, would replace that image.
+          LC_CONFIG=.github/build-config.json
+          DEFAULT=$(jq -r '.default_gpu_target' "$LC_CONFIG")
+          BAD=$(jq -r --argjson targets "$(jq -c '[.gpu_targets[].name]' "$LC_CONFIG")" --arg default "$DEFAULT" '
+            (.courses[] | select(has("exclude_gpu_targets"))
+              | .name as $n | .exclude_gpu_targets
+              | if type != "array" or any(.[]; type != "string") then
+                  "\($n): exclude_gpu_targets must be a list of GPU target names"
+                else
+                  (.[] | select(. as $t | $targets | index($t) | not)
+                    | "\($n): exclude_gpu_targets names unknown GPU target \"\(.)\""),
+                  (.[] | select(. == $default)
+                    | "\($n): exclude_gpu_targets cannot exclude the default GPU target \"\(.)\"")
+                end),
+            ([.courses[] | {image: (.image // "" | tostring), context: (.context // "" | tostring)}] as $c
+            | ($c[] | select(.image | test("^auplc-[a-z0-9]+(-[a-z0-9]+)*$") | not)
+                | "image \"\(.image)\" must be auplc-<name> in lowercase letters, digits and hyphens"),
+              ($c[] | select(.image | test("^auplc-(hub|base|default|code)(-|$)"))
+                | "image \"\(.image)\" is reserved for a platform image"),
+              ($c | group_by(.image)[] | select(length > 1)
+                | "image \"\(.[0].image)\" is used by \(length) courses"),
+              ($c[] | select((.context | test("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$") | not)
+                    or (.context | split("/") | any(. == "." or . == "..")))
+                | "context \"\(.context)\" must be a relative path inside the submodule"))
+          ' "$CONFIG")
+          if [[ -n "$BAD" ]]; then
+            while IFS= read -r line; do
+              echo "::error file=$CONFIG::Course $line"
+            done <<< "$BAD"
+            exit 1
+          fi
+
+          CHANGED=null
+          # A new validated digest on main re-runs promotion for every course.
+          if [[ "$EVENT_NAME" == workflow_dispatch || "$REF_TYPE" == tag || "$WORKFLOW_CHANGED" == true ||
+                ( "$VALIDATED_CHANGED" == true && "$GITHUB_REF" == refs/heads/main ) ]]; then
+            :
+          elif [[ "$SUBMODULE_CHANGED" != true ]]; then
+            CHANGED='[]'
+          else
+            OLD=""
+            if [[ -n "$OLD_REV" && ! "$OLD_REV" =~ ^0+$ ]] && git fetch -q --depth=1 origin "$OLD_REV"; then
+              OLD=$(git ls-tree "$OLD_REV" "$TL_PATH" | awk '$2 == "commit" { print $3 }')
+            fi
+            if [[ -n "$OLD" ]] && git -C "$TL_PATH" fetch -q --depth=1 origin "$OLD"; then
+              CHANGED=$(git -C "$TL_PATH" diff --no-renames --name-only "$OLD" HEAD | jq -Rsc 'split("\n") | map(select(. != ""))')
+            else
+              echo "::notice::Previous submodule commit unavailable; building all courses"
+            fi
+          fi
+
+          OVERRIDDEN=$(jq -r '.courses[].context | rtrimstr("/")' "$CONFIG" | while read -r c; do
+            if [[ -f "$TL_PATH/$c/base-version.override.txt" ]]; then echo "$c"; fi
+          done | jq -Rsc 'split("\n") | map(select(. != ""))')
+
+          LIST=$(jq -c --arg p "$TL_PATH/" --argjson changed "$CHANGED" \
+            --argjson overridden "$OVERRIDDEN" --arg base_changed "$BASE_CHANGED" '
+            [.courses[]
+              | (.context | rtrimstr("/")) as $c
+              | select($changed == null or any($changed[]; startswith($c + "/"))
+                  or ($base_changed == "true" and ($overridden | index($c) | not)))
+              | .context = $p + $c]' "$CONFIG")
+          TARGETS=$(jq -c --arg t "$GPU_INPUT" '[.gpu_targets[].name | select($t == "" or $t == "all" or . == $t)]' "$LC_CONFIG")
+          MATRIX=$(jq -c --argjson targets "$TARGETS" '
+            [.[] as $course | $targets[]
+              | select(. as $t | ($course.exclude_gpu_targets // []) | index($t) | not)
+              | {course: $course, gpu_target: .}]' <<< "$LIST")
+          {
+            echo "list=${LIST}"
+            echo "targets=${TARGETS}"
+            echo "matrix=${MATRIX}"
+            echo "default=${DEFAULT}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Course builds: \`${LIST}\`" >> "$GITHUB_STEP_SUMMARY"
 
   # ──────────────────────────────────────────────
   # Hub Image (CPU only, runs on GitHub Actions)
@@ -251,6 +477,10 @@ jobs:
             type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
             type=sha,prefix=sha-
             type=ref,event=branch
+            # Keep the exact tag name: for a pre-release, metadata-action
+            # replaces the semver pattern with {{version}}, which drops the
+            # leading "v" (v0.2.0-rc.1 would only be published as 0.2.0-rc.1).
+            type=ref,event=tag
             type=ref,event=pr
 
       - name: Build and push Hub image
@@ -351,11 +581,37 @@ jobs:
           tags: |
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}
+            type=semver,pattern=v{{major}}
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
             type=sha,prefix=sha-
             type=ref,event=branch
+            # Keep the exact tag name: for a pre-release, metadata-action
+            # replaces the semver pattern with {{version}}, which drops the
+            # leading "v" (v0.2.0-rc.1 would only be published as 0.2.0-rc.1).
+            type=ref,event=tag
             type=ref,event=pr
+
+      - name: Determine base image tag
+        id: base
+        env:
+          BASE_RESULT: ${{ needs.build-base-cpu.result }}
+          RELEASE_BASE_EXISTS: ${{ needs.changes.outputs.release-base-exists }}
+        run: |
+          # Use the base this run built for the same ref, or the promoted
+          # release base a tag run skipped building; fall back to latest when
+          # the base job was skipped or the base was not pushed (PRs).
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/tags/v* &&
+                ( "$BASE_RESULT" == success || "$RELEASE_BASE_EXISTS" == true ) ]]; then
+            REF="${GITHUB_REF##*/}"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$BASE_RESULT" != success ]]; then
+            REF="latest"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            REF="latest"
+          else
+            REF=$(echo "${GITHUB_REF##refs/heads/}" | tr '/' '-')
+          fi
+          echo "tag=${REF}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push Code CPU image
         uses: docker/build-push-action@v6
@@ -366,11 +622,42 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            BASE_IMAGE=${{ needs.changes.outputs.base-cpu-image }}:latest
+            BASE_IMAGE=${{ needs.changes.outputs.base-cpu-image }}:${{ steps.base.outputs.tag }}
             IMAGE_FLAVOR=cpu
           cache-from: type=gha,scope=code-cpu
           cache-to: type=gha,mode=max,scope=code-cpu
           provenance: false
+
+  # ──────────────────────────────────────────────
+  # Promoted release base (RFC 0001 §3, step 5)
+  # The base was copied from a tested pre-release by promote-base.yml; only
+  # move vX.Y / vX to it instead of rebuilding.
+  # ──────────────────────────────────────────────
+  float-release-base:
+    name: Move Release Base Tags
+    needs: changes
+    # Only a tag push moves vX.Y / vX; "Check tag names" also rejects manual runs on tags.
+    if: github.event_name == 'push' && needs.changes.outputs.release-base-exists == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point vX.Y and vX at the promoted base
+        env:
+          BASE_CPU_IMAGE: ${{ needs.changes.outputs.base-cpu-image }}
+          BASE_GPU_IMAGE: ${{ needs.changes.outputs.base-gpu-image }}
+          TARGETS: ${{ needs.changes.outputs.gpu-targets }}
+        run: .github/scripts/release-base.sh float "$GITHUB_REF_NAME"
 
   # ──────────────────────────────────────────────
   # Base CPU Image (runs on GitHub Actions)
@@ -378,10 +665,14 @@ jobs:
   build-base-cpu:
     name: Build Base CPU Image
     needs: changes
+    # Never rebuild over a release base that was promoted from a pre-release,
+    # including from a manual run on the release tag.
     if: |
-      needs.changes.outputs.is-tag == 'true' ||
-      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-cpu == 'true') ||
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-cpu'))
+      needs.changes.outputs.release-base-exists != 'true' && (
+        needs.changes.outputs.is-tag == 'true' ||
+        (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-cpu == 'true') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-cpu'))
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -417,9 +708,14 @@ jobs:
           tags: |
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}
+            type=semver,pattern=v{{major}}
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
             type=ref,event=branch
+            # Keep the exact tag name: for a pre-release, metadata-action
+            # replaces the semver pattern with {{version}}, which drops the
+            # leading "v" (v0.2.0-rc.1 would only be published as 0.2.0-rc.1).
+            type=ref,event=tag
             type=ref,event=pr
 
       - name: Build and push Base CPU image
@@ -566,6 +862,27 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Determine base image tag
+        id: base
+        env:
+          BASE_RESULT: ${{ needs.build-base-gpu.result }}
+          RELEASE_BASE_EXISTS: ${{ needs.changes.outputs.release-base-exists }}
+        run: |
+          # Use the base this run built for the same ref, or the promoted
+          # release base a tag run skipped building; fall back to latest when
+          # the base job was skipped or the base was not pushed (PRs).
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF" == refs/tags/v* &&
+                ( "$BASE_RESULT" == success || "$RELEASE_BASE_EXISTS" == true ) ]]; then
+            REF="${GITHUB_REF##*/}"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$BASE_RESULT" != success ]]; then
+            REF="latest"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            REF="latest"
+          else
+            REF=$(echo "${GITHUB_REF##refs/heads/}" | tr '/' '-')
+          fi
+          echo "tag=${REF}-${{ matrix.gpu_target }}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Code GPU image
         uses: docker/build-push-action@v6
         with:
@@ -575,7 +892,7 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.meta-suffixed.outputs.labels }}
           build-args: |
-            BASE_IMAGE=${{ needs.changes.outputs.base-gpu-image }}:latest-${{ matrix.gpu_target }}
+            BASE_IMAGE=${{ needs.changes.outputs.base-gpu-image }}:${{ steps.base.outputs.tag }}
             IMAGE_FLAVOR=gpu
           cache-from: type=gha,scope=code-gpu-${{ matrix.gpu_target }}
           cache-to: type=gha,mode=max,scope=code-gpu-${{ matrix.gpu_target }}
@@ -591,10 +908,14 @@ jobs:
   build-base-gpu:
     name: "Build Base GPU Image (${{ matrix.gpu_target }})"
     needs: changes
+    # Never rebuild over a release base that was promoted from a pre-release,
+    # including from a manual run on the release tag.
     if: |
-      needs.changes.outputs.is-tag == 'true' ||
-      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-gpu == 'true') ||
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-gpu'))
+      needs.changes.outputs.release-base-exists != 'true' && (
+        needs.changes.outputs.is-tag == 'true' ||
+        (github.event_name != 'workflow_dispatch' && needs.changes.outputs.base-gpu == 'true') ||
+        (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'base-gpu'))
+      )
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -633,9 +954,19 @@ jobs:
         run: |
           echo "tag_suffix=${{ matrix.gpu_target }}" >> "$GITHUB_OUTPUT"
           # Look up target-specific build metadata; fall back to gpu_target if not found
-          WHL=$(echo '${{ needs.changes.outputs.gpu-map }}' | jq -r --arg t "${{ matrix.gpu_target }}" '.[] | select(.name == $t) | .pytorch_whl // .name')
-          SDK=$(echo '${{ needs.changes.outputs.gpu-map }}' | jq -r --arg t "${{ matrix.gpu_target }}" '.[] | select(.name == $t) | .rocm_sdk // .name')
-          echo "pytorch_whl=${WHL}" >> "$GITHUB_OUTPUT"
+          GPU_MAP='${{ needs.changes.outputs.gpu-map }}'
+          TARGET='${{ matrix.gpu_target }}'
+          WHL=$(echo "$GPU_MAP" | jq -r --arg t "$TARGET" '
+            .[] | select(.name == $t) |
+            (.pytorch_devices // .pytorch_whl // .name) |
+            if type == "array" then join(" ") else . end
+          ')
+          SDK=$(echo "$GPU_MAP" | jq -r --arg t "$TARGET" '
+            .[] | select(.name == $t) |
+            (.rocm_sdk // .name) |
+            if type == "array" then join(" ") else . end
+          ')
+          echo "pytorch_devices=${WHL}" >> "$GITHUB_OUTPUT"
           echo "rocm_sdk=${SDK}" >> "$GITHUB_OUTPUT"
 
       - name: Docker metadata (target-suffixed tags)
@@ -700,7 +1031,7 @@ jobs:
           build-args: |
             GPU_TARGET=${{ matrix.gpu_target }}
             ROCM_SDK_TARGET=${{ steps.suffix.outputs.rocm_sdk }}
-            PYTORCH_WHL_TARGET=${{ steps.suffix.outputs.pytorch_whl }}
+            PYTORCH_DEVICES=${{ steps.suffix.outputs.pytorch_devices }}
           cache-from: type=gha,scope=base-gpu-${{ matrix.gpu_target }}
           cache-to: type=gha,mode=max,scope=base-gpu-${{ matrix.gpu_target }}
           provenance: false
@@ -711,39 +1042,37 @@ jobs:
         run: echo "image=$(echo '${{ steps.tags.outputs.tags }}' | head -1)" >> "$GITHUB_OUTPUT"
 
   # ──────────────────────────────────────────────
-  # Course Images (CV, DL, LLM, PhySim)
+  # Course Images (from the aup-teaching-labs submodule)
   #
-  # These images use `FROM ghcr.io/amdresearch/auplc-base:latest`
-  # which is pre-built and pushed to GHCR. The build itself only copies
-  # files and installs pip packages — no GPU required.
-  #
-  # BASE_IMAGE build-arg overrides the default so course images
-  # can track the latest GPU base image version from CI.
-  #
-  # Each course is built for every configured GPU target (course × gpu_target matrix).
+  # projects/course-base-version.txt selects one released base for every course;
+  # a course may hold another release in <context>/base-version.override.txt.
+  # Courses build on that release's auplc-base digest — never on the base built
+  # in this run.
+  # PRs build without pushing; other branches publish dev tags, re-tagging the
+  # current image when its course tree and base digest are unchanged.
+  # main and release tags promote tested digests instead (promote-courses).
   # ──────────────────────────────────────────────
   build-courses:
-    name: "Build Course: ${{ matrix.course }} (${{ matrix.gpu_target }})"
-    needs: [changes, build-base-gpu]
+    name: "Build Course: ${{ matrix.course.name }} (${{ matrix.gpu_target }})"
+    needs: changes
     if: |
-      always() &&
-      needs.changes.result == 'success' &&
-      (needs.build-base-gpu.result == 'success' || needs.build-base-gpu.result == 'skipped') &&
-      (
-        needs.changes.outputs.is-tag == 'true' ||
-        (github.event_name != 'workflow_dispatch' && needs.changes.outputs.courses == 'true') ||
-        (github.event_name == 'workflow_dispatch' && (github.event.inputs.images == 'all' || github.event.inputs.images == 'courses' || github.event.inputs.images == 'base-gpu'))
-      )
+      needs.changes.outputs.course-matrix != '[]' &&
+      github.ref != 'refs/heads/main' && github.ref_type != 'tag' &&
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.images == 'all' || github.event.inputs.images == 'courses')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        course: ${{ fromJSON(needs.changes.outputs.course-list) }}
-        gpu_target: ${{ fromJSON(needs.changes.outputs.gpu-targets) }}
+        include: ${{ fromJSON(needs.changes.outputs.course-matrix) }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: true
 
+      # Every course unpacks the ROCm 10.2 base (tens of GB). Smaller runners,
+      # such as those of private deploy forks, run out of disk without
+      # cleanup, so clean up for every course, not only disk_cleanup ones.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
         with:
@@ -755,6 +1084,202 @@ jobs:
           docker-images: true
           swap-storage: false
 
+      - name: Show free disk space
+        run: df -h / /var/lib/docker 2>/dev/null || df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Resolve base image
+        id: base
+        env:
+          COURSE_DIR: ${{ matrix.course.context }}
+          GPU_TARGET: ${{ matrix.gpu_target }}
+        run: |
+          out=$(.github/scripts/resolve-course-base.sh "$COURSE_DIR" "$GPU_TARGET")
+          echo "$out" >> "$GITHUB_OUTPUT"
+          echo "Base image: \`$(sed -n 's/^image=//p' <<< "$out")\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Login to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (target-suffixed tags)
+        id: meta-suffixed
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.changes.outputs.registry }}/${{ matrix.course.image }}${{ needs.changes.outputs.image-name-suffix }}
+          flavor: |
+            latest=false
+            suffix=-${{ matrix.gpu_target }}
+          tags: |
+            type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=ref,event=pr
+
+      - name: Docker metadata (unsuffixed tags — default target only)
+        if: matrix.gpu_target == needs.changes.outputs.course-default-gpu-target
+        id: meta-default
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.changes.outputs.registry }}/${{ matrix.course.image }}${{ needs.changes.outputs.image-name-suffix }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=ref,event=pr
+
+      - name: Merge tags
+        id: tags
+        env:
+          SUFFIXED_TAGS: ${{ steps.meta-suffixed.outputs.tags }}
+          DEFAULT_TAGS: ${{ steps.meta-default.outputs.tags }}
+        run: |
+          {
+            echo 'tags<<EOF'
+            printf '%s\n' "$SUFFIXED_TAGS" "$DEFAULT_TAGS" | sed '/^$/d' | sort -u
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve course name
+        id: course
+        env:
+          CONTEXT: ${{ matrix.course.context }}
+        run: |
+          # Course templates install under /opt/workspace/<COURSE_NAME>; the
+          # teaching-labs build scripts name the course after its directory.
+          dir=${CONTEXT%/}
+          # promote-courses matches release commits to tested images by the
+          # course directory tree, so a submodule bump that leaves a course
+          # unchanged still matches its earlier image.
+          {
+            echo "name=${dir##*/}"
+            echo "tree=$(git -C projects/aup-teaching-labs rev-parse "HEAD:${dir#projects/aup-teaching-labs/}")"
+            echo "revision=$(git -C projects/aup-teaching-labs rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      # A course image built from the same course tree on the same base digest
+      # is re-tagged instead of rebuilt, so tested digests survive changes that
+      # do not alter the image inputs: moving course-base-version.txt from an rc
+      # to its final release (same digest), or editing this workflow. Manual
+      # runs always rebuild; use them after changing how courses are built.
+      - name: Reuse tested image
+        id: reuse
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ needs.changes.outputs.registry }}/${{ matrix.course.image }}${{ needs.changes.outputs.image-name-suffix }}
+          GPU_TARGET: ${{ matrix.gpu_target }}
+          TREE: ${{ steps.course.outputs.tree }}
+          NAME: ${{ steps.course.outputs.name }}
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          current="$IMAGE:${GITHUB_REF_NAME//\//-}-$GPU_TARGET"
+          # Builds only when the registry reports no such manifest or the
+          # image was built from other inputs. Any other lookup failure stops
+          # the job rather than rebuild over a tested image. GHCR refuses
+          # lookups in a repository that was never published, so publish a
+          # new course with a manual run (images=courses), which always builds.
+          result=$(.github/scripts/match-course-image.sh "$TREE" "$NAME" "$BASE_DIGEST" "$current")
+          read -r state _ src <<< "$result"
+          if [[ "$state" != match ]]; then
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          args=()
+          while read -r tag; do
+            if [[ -n "$tag" ]]; then args+=(-t "$tag"); fi
+          done <<< "$TAGS"
+          # --prefer-index=false copies the manifest as is, keeping its digest.
+          docker buildx imagetools create --prefer-index=false "${args[@]}" "$src"
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+          echo "Reused \`$src\`; course tree and base digest unchanged" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and push ${{ matrix.course.name }} (${{ matrix.gpu_target }}) image
+        if: steps.reuse.outputs.reused != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.course.context }}
+          file: ${{ matrix.course.context }}/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            ${{ steps.meta-suffixed.outputs.labels }}
+            org.opencontainers.image.base.name=${{ steps.base.outputs.image }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+            io.github.amdresearch.auplc.course.name=${{ steps.course.outputs.name }}
+            io.github.amdresearch.auplc.course.tree=${{ steps.course.outputs.tree }}
+            io.github.amdresearch.auplc.teaching-labs.revision=${{ steps.course.outputs.revision }}
+          build-args: |
+            BASE_IMAGE=${{ steps.base.outputs.image }}
+            COURSE_NAME=${{ steps.course.outputs.name }}
+          cache-from: type=gha,scope=course-${{ matrix.course.image }}-${{ matrix.gpu_target }}
+          cache-to: type=gha,mode=max,scope=course-${{ matrix.course.image }}-${{ matrix.gpu_target }}
+          provenance: false
+
+  # main and release tags re-tag the course images tested on develop instead of
+  # rebuilding them (RFC 0001 §3). Each image must match this commit's course
+  # tree and base digest; otherwise the job fails. This runs inside the tag run
+  # so Pack Offline Bundle, which starts when this workflow succeeds, can pull
+  # the vX.Y.Z-<gfx> course images.
+  promote-courses:
+    name: Promote Course Images
+    needs: changes
+    if: |
+      needs.changes.outputs.course-list != '[]' &&
+      (github.ref == 'refs/heads/main' || github.ref_type == 'tag') &&
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.images == 'all' || github.event.inputs.images == 'courses')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 2
+
+      - name: Select tags
+        id: tags
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          short=${GITHUB_SHA::7}
+          # Candidates in order: this commit, the develop side of a merge,
+          # then develop and the current main images. Matches on latest and
+          # develop are used only if they agree (see promote-course-images.sh).
+          sources="sha-$short"
+          if parent=$(git rev-parse --verify -q HEAD^2); then
+            sources="$sources sha-${parent::7}"
+          fi
+          sources="$sources develop latest"
+          allow_pre=false
+          if [[ "$REF_TYPE" == tag ]]; then
+            if [[ ! "$REF_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::Release tag $REF_NAME is not vX.Y.Z or vX.Y.Z-<pre-release>"
+              exit 1
+            fi
+            if [[ -n "${BASH_REMATCH[4]}" ]]; then
+              # Pre-releases get only their own tag and may use an rc base.
+              dests=$REF_NAME
+              allow_pre=true
+            else
+              dests="$REF_NAME v${BASH_REMATCH[1]}.${BASH_REMATCH[2]} v${BASH_REMATCH[1]}"
+            fi
+          else
+            dests="latest sha-$short"
+          fi
+          {
+            echo "sources=$sources"
+            echo "dests=$dests"
+            echo "allow-pre=$allow_pre"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -765,100 +1290,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prepare build context
-        run: cp -r projects/${{ matrix.course }} dockerfiles/Courses/${{ matrix.course }}/course_data
-
-      - name: Derive image name and tag suffix
-        id: meta-inputs
+      - name: Promote tested course images
         env:
-          NAME_SUFFIX: ${{ needs.changes.outputs.image-name-suffix }}
-        run: |
-          COURSE_LC=$(echo '${{ matrix.course }}' | tr '[:upper:]' '[:lower:]')
-          echo "image_name=auplc-${COURSE_LC}${NAME_SUFFIX}" >> "$GITHUB_OUTPUT"
-          echo "tag_suffix=${{ matrix.gpu_target }}" >> "$GITHUB_OUTPUT"
-
-      - name: Determine base image tag
-        if: github.event_name != 'pull_request'
-        id: base
-        run: |
-          SUFFIX="${{ steps.meta-inputs.outputs.tag_suffix }}"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            BRANCH="${GITHUB_REF##*/}"
-          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            BRANCH="latest"
-          else
-            BRANCH=$(echo "${GITHUB_REF##refs/heads/}" | tr '/' '-')
-          fi
-          # Pull the base image from THIS repo's package (auplc-base or auplc-base-dev)
-          # at the tag built by this same workflow run for the current branch —
-          # never fall back to upstream auplc-base.
-          echo "image=${{ needs.changes.outputs.base-gpu-image }}:${BRANCH}-${SUFFIX}" >> "$GITHUB_OUTPUT"
-
-      - name: Docker metadata (target-suffixed tags)
-        id: meta-suffixed
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ needs.changes.outputs.registry }}/${{ steps.meta-inputs.outputs.image_name }}
-          flavor: |
-            suffix=-${{ steps.meta-inputs.outputs.tag_suffix }}
-          tags: |
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
-            type=semver,pattern=v{{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
-            type=sha,prefix=sha-
-            type=ref,event=branch
-            type=ref,event=tag
-            type=ref,event=pr
-
-      - name: Docker metadata (unsuffixed tags — default target only)
-        if: matrix.gpu_target == needs.changes.outputs.default-gpu-target
-        id: meta-default
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ needs.changes.outputs.registry }}/${{ steps.meta-inputs.outputs.image_name }}
-          tags: |
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
-            type=semver,pattern=v{{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ github.event.inputs.version }},enable=${{ github.event.inputs.version != '' }}
-            type=sha,prefix=sha-
-            type=ref,event=branch
-            type=ref,event=tag
-            type=ref,event=pr
-
-      - name: Merge tags
-        id: tags
-        run: |
-          TAGS="${{ steps.meta-suffixed.outputs.tags }}"
-          if [ -n "${{ steps.meta-default.outputs.tags }}" ]; then
-            TAGS="${TAGS}
-          ${{ steps.meta-default.outputs.tags }}"
-          fi
-          # Deduplicate
-          TAGS=$(echo "$TAGS" | sort -u)
-          {
-            echo "tags<<EOF"
-            echo "$TAGS"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Build and push ${{ matrix.course }} (${{ matrix.gpu_target }}) image
-        uses: docker/build-push-action@v6
-        with:
-          context: dockerfiles/Courses/${{ matrix.course }}
-          file: dockerfiles/Courses/${{ matrix.course }}/Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.tags.outputs.tags }}
-          labels: ${{ steps.meta-suffixed.outputs.labels }}
-          build-args: |
-            ${{ steps.base.outputs.image && format('BASE_IMAGE={0}', steps.base.outputs.image) || '' }}
-          cache-from: type=gha,scope=course-${{ matrix.course }}-${{ matrix.gpu_target }}
-          cache-to: type=gha,mode=max,scope=course-${{ matrix.course }}-${{ matrix.gpu_target }}
-          provenance: false
-
-      - name: Clean course build context
-        if: always()
-        run: rm -rf dockerfiles/Courses/${{ matrix.course }}/course_data
+          IMAGE_PREFIX: ${{ needs.changes.outputs.registry }}
+          IMAGE_SUFFIX: ${{ needs.changes.outputs.image-name-suffix }}
+          COURSES: ${{ needs.changes.outputs.course-list }}
+          TARGETS: ${{ needs.changes.outputs.course-gpu-targets }}
+          DEFAULT_TARGET: ${{ needs.changes.outputs.course-default-gpu-target }}
+          TL_PATH: projects/aup-teaching-labs
+          SOURCE_TAGS: ${{ steps.tags.outputs.sources }}
+          DEST_TAGS: ${{ steps.tags.outputs.dests }}
+          ALLOW_PRERELEASE_BASE: ${{ steps.tags.outputs.allow-pre }}
+        run: .github/scripts/promote-course-images.sh

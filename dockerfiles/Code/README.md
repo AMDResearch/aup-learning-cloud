@@ -52,7 +52,7 @@ make -C dockerfiles code
 
 `code-cpu` builds `ghcr.io/amdresearch/auplc-code-cpu:latest`. `code-gpu` builds `ghcr.io/amdresearch/auplc-code-gpu:latest` and tags the selected GPU target, for example `ghcr.io/amdresearch/auplc-code-gpu:latest-gfx1151`. The aggregate `code` target builds both.
 
-The Dockerfile pins code-server to version `4.131.0` so builds use a known editor runtime instead of silently changing when a new upstream release appears. The image build also verifies that the binary supports the trusted-domain CLI option required by the launcher.
+The Dockerfile pins code-server to version `4.150.0` so builds use a known editor runtime instead of silently changing when a new upstream release appears. The image build also verifies that the binary supports the trusted-domain CLI option required by the launcher.
 
 Additional build arguments customize the shared development toolchain:
 
@@ -115,6 +115,16 @@ home directory instead of `/usr/local`: `NPM_CONFIG_PREFIX` defaults to
 `/home/jovyan/.local`, and `/home/jovyan/.local/bin` is prepended to `PATH`.
 This lets users install small project CLIs with commands such as
 `npm install -g cowsay` without sudo or write access to system directories.
+
+Built-in AI features (Chat, Copilot, and the Agent Host) are off by default.
+On first launch the start script writes
+`~/.local/share/code-server/Machine/settings.json` with
+`"chat.disableAIFeatures": true`. Without this, code-server 4.150 starts an
+Agent Host and `copilot-runtime` (about 270MB) as soon as the browser connects,
+even if Chat is never used. The script never touches an existing Machine
+settings file, and User settings take precedence, so users can turn AI features
+back on in their own settings. Set `AUPLC_CODE_DISABLE_AI_FEATURES=false` in
+the image environment to skip writing the default.
 
 For code-server's outgoing link protection, the Hub automatically injects the
 current public Hub host into `AUPLC_CODE_TRUSTED_DOMAINS` so the built-in

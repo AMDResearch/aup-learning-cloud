@@ -44,8 +44,8 @@ The simplest way to deploy AUP Learning Cloud on a single machine in a developme
 - **TUI deps**: `python3-questionary` and `python3-prompt-toolkit` (apt) for the recommended interactive installer; conda/venv users use `pip install questionary prompt_toolkit`
 
 ```bash
-# Ryzen AI APU only: OEM kernel for ROCm on Ubuntu 24.04 (reboot required)
-sudo apt update && sudo apt install linux-oem-6.14
+# Ryzen AI APU only: Ubuntu 24.04 HWE kernel for ROCm (reboot required)
+sudo apt update && sudo apt install linux-generic-hwe-24.04
 
 # Install Docker
 curl -fsSL https://get.docker.com | sh
@@ -63,7 +63,7 @@ sudo apt install build-essential
 sudo apt install python3-questionary python3-prompt-toolkit
 ```
 
-> **Kernel note** (Ryzen AI APU only): The OEM kernel package follows AMD ROCm's Ryzen APU installation guidance for Ubuntu 24.04. See the [ROCm 7.13.0 preview installation guide for Ryzen APUs](https://rocm.docs.amd.com/en/7.13.0-preview/install/rocm.html?fam=ryzen&w=compute&os=ubuntu&ubuntu-ver=24.04&i=pkgman&gpu=max-pro-395&gfx=gfx1151) for details. Radeon dGPU systems typically use the stock Ubuntu kernel—check ROCm docs for your GPU.
+> **Kernel note** (Ryzen AI APU only): Use Ubuntu 24.04's HWE kernel (7.0 series). AMD's [ROCm 10.2 installation guide](https://rocm.docs.amd.com/en/docs-10.2.0/install/rocm.html) installs `linux-oem-24.04d` for Ryzen APUs; on Ubuntu 24.04 that is a transitional package that pulls in the same `linux-generic-hwe-24.04` kernel. Radeon dGPU systems typically use the stock Ubuntu kernel—check ROCm docs for your GPU.
 >
 > **Docker note**: See [Docker Post-installation Steps](https://docs.docker.com/engine/install/linux-postinstall/) and [Install Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) for details.
 >
@@ -184,17 +184,23 @@ For multi-node cluster installation or need more control over the deployment pro
 
 AUP Learning Cloud offers the following Learning Toolkits:
 
-- [**Computer Vision**](projects/CV) \
-Includes 10 hands-on labs covering common computer vision concepts and techniques.
+- [**Computer Vision**](https://github.com/AMDResearch/aup-teaching-labs/tree/main/projects/CV) \
+Includes 8 hands-on labs covering common computer vision concepts and techniques.
 
-- [**Deep Learning**](projects/DL) \
+- [**Deep Learning**](https://github.com/AMDResearch/aup-teaching-labs/tree/main/projects/DL) \
 Includes 12 hands-on labs covering common deep learning concepts and techniques.
 
-- [**Large Language Model from Scratch**](projects/LLM) \
-Includes 9 hands-on labs designed to teach LLM development from scratch.
+- [**Large Language Model from Scratch**](https://github.com/AMDResearch/aup-teaching-labs/tree/main/projects/LLM) \
+Includes 14 hands-on labs designed to teach LLM development from scratch.
 
-- [**Physical Simulation**](projects/PhySim) \
-Hands-on labs for physics simulation and robotics using Genesis.
+- [**Physical Simulation**](https://github.com/AMDResearch/aup-teaching-labs/tree/main/projects/Physical-AI/Physical-Simulation/Genesis-Simulation) \
+Includes 6 hands-on labs for physics simulation and robotics using Genesis.
+
+Course content is maintained in [aup-teaching-labs](https://github.com/AMDResearch/aup-teaching-labs),
+included as a Git submodule at `projects/aup-teaching-labs`. To fetch it, clone with
+`git clone --recurse-submodules` or run `git submodule update --init` in an existing clone.
+The installer needs the submodule only to build course images locally
+(`--image-source=build`); pulling images does not.
 
 ## Key Features
 

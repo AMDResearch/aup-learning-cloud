@@ -134,7 +134,7 @@ def test_start_schedules_shutdown_only_when_runtime_limit_enabled(
     monkeypatch: pytest.MonkeyPatch, runtime_limit_enabled: bool
 ) -> None:
     class QuotaManager:
-        def start_usage_session(self, *_args: str) -> str:
+        def start_usage_session(self, *_args: str, gpu_count: int = 1) -> str:
             return "usage-session"
 
     class TimerLoop:
@@ -161,6 +161,7 @@ def test_start_schedules_shutdown_only_when_runtime_limit_enabled(
     spawner.user = types.SimpleNamespace(name="student")
     spawner.user_options = {"runtime_minutes": 120, "resource_type": "cpu"}
     spawner.resource_images = {"cpu": "cpu-image"}
+    spawner.resource_requirements = {"cpu": {"cpu": "1", "memory": "1Gi"}}
     spawner.quota_enabled = False
     spawner.runtime_limit_enabled = runtime_limit_enabled
     spawner.environment = {}
@@ -192,7 +193,7 @@ def test_start_schedules_shutdown_only_when_runtime_limit_enabled(
 
 def test_start_resolves_auto_with_authorized_keys_and_configures_once(monkeypatch: pytest.MonkeyPatch) -> None:
     class QuotaManager:
-        def start_usage_session(self, *_args: str) -> str:
+        def start_usage_session(self, *_args: str, gpu_count: int = 1) -> str:
             return "usage-session"
 
     metadata = types.SimpleNamespace(acceleratorKeys=["gpu-a", "gpu-b"], allowGitClone=False)
@@ -230,7 +231,8 @@ def test_start_resolves_auto_with_authorized_keys_and_configures_once(monkeypatc
         auto_calls.append(eligible_keys)
         return "gpu-b"
 
-    def configure(resource_type: str, selection: str | None) -> None:
+    def configure(resource_type: str, selection: str | None, gpu_count: int = 1) -> None:
+        assert gpu_count == 1
         configure_calls.append((resource_type, selection))
 
     spawner._resolve_auto_accelerator = resolve_auto

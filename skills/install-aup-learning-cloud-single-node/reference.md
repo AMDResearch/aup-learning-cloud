@@ -15,8 +15,8 @@ flags and version pins; this file condenses the opinionated path.
 ## Prerequisite commands
 
 ```bash
-# Ryzen AI APU only: ROCm OEM kernel (reboot afterwards)
-sudo apt update && sudo apt install linux-oem-6.14
+# Ryzen AI APU only: Ubuntu 24.04 HWE kernel (reboot afterwards)
+sudo apt update && sudo apt install linux-generic-hwe-24.04
 
 # Docker (rootless usage)
 curl -fsSL https://get.docker.com | sh
@@ -49,7 +49,7 @@ sudo apt install python3-questionary python3-prompt-toolkit
 | --- | --- | --- |
 | `--gpu=TYPE` | `auto` (default), `phx`, `strix`, `strix-halo`, `9070xt`, `r9700`, `9600gre`, `rdna4`/`dgpu`, `gfxNNNN` | Auto-detect via rocminfo/KFD. Env `GPU_TYPE`. |
 | `--courses=SPEC` | `all` (default), `basic`, `none`, or `cpu,gpu,Course-CV,...` | Restricts image build/pull **and** hides unselected courses in the spawn UI. Env `AUPLC_COURSES`. |
-| `--image-source=SRC` | `pull` (default) or `build` | `pull` = registry; `build` = local from `dockerfiles/`. |
+| `--image-source=SRC` | `pull` (default) or `build` | `pull` = registry; `build` = local from `dockerfiles/` (course images also need the `projects/aup-teaching-labs` submodule). |
 | `--image-registry=PREFIX` | default `ghcr.io/amdresearch` | Env `IMAGE_REGISTRY`. |
 | `--image-tag=TAG` | default `latest` | GPU suffix appended automatically. Env `IMAGE_TAG`. Use `develop` for the preview UI. |
 | `--runtime=MODE` | `docker` (default) or `containerd` | `docker` makes images visible to k3s immediately; `containerd` exports for offline. |
@@ -131,7 +131,7 @@ installation verifies and installs it from the bundle.
 
 | Symptom | Likely cause | First checks |
 | --- | --- | --- |
-| `detect-gpu` shows the wrong/no GPU | ROCm not seeing the device, wrong kernel | OEM kernel installed + rebooted (`uname -r`), `rocminfo`, pass `--gpu=` explicitly |
+| `detect-gpu` shows the wrong/no GPU | ROCm not seeing the device, wrong kernel | HWE kernel installed + rebooted (`uname -r`), `rocminfo`, pass `--gpu=` explicitly |
 | Install fails pulling images | Registry/network or wrong tag | `--image-tag`, `--mirror=`, or `--image-source=build` |
 | Hub pod `ImagePullBackOff` | Tag mismatch between overlay and registry | `kubectl describe pod -n jupyterhub`, align `--image-tag` |
 | GPU notebook stays Pending | Device plugin/labeller not ready or label mismatch | `kubectl get ds -A | grep amd`, `kubectl describe node | grep amd.com/gpu` |

@@ -20,7 +20,7 @@
 ARG NODE_IMAGE=docker.io/library/node:22-bookworm-slim
 ARG BASE_IMAGE=ghcr.io/amdresearch/auplc-default:latest
 ARG IMAGE_FLAVOR=cpu
-ARG CODE_SERVER_VERSION=4.131.0
+ARG CODE_SERVER_VERSION=4.150.0
 
 FROM ${NODE_IMAGE} AS node-runtime
 
@@ -43,7 +43,7 @@ RUN pnpm --filter @auplc/runtime-status run build && \
 
 FROM ${BASE_IMAGE}
 
-ARG CODE_SERVER_VERSION=4.131.0
+ARG CODE_SERVER_VERSION=4.150.0
 ARG IMAGE_FLAVOR
 ARG NPM_REGISTRY=
 ARG PNPM_VERSION=10.27.0

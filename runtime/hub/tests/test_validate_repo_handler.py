@@ -36,6 +36,12 @@ if "jupyterhub.apihandlers" not in sys.modules:
     sys.modules["jupyterhub.apihandlers"] = apihandlers_module
     sys.modules["jupyterhub.handlers"] = handlers_module
 
+if "jupyterhub.scopes" not in sys.modules:
+    # core.handlers decorates admin APIs with jupyterhub.scopes.needs_scope.
+    scopes_module = types.ModuleType("jupyterhub.scopes")
+    scopes_module.needs_scope = lambda _scope: lambda handler: handler
+    sys.modules["jupyterhub.scopes"] = scopes_module
+
 if "multiauthenticator" not in sys.modules:
     multiauthenticator_module = types.ModuleType("multiauthenticator")
     multiauthenticator_module.MultiAuthenticator = type("MultiAuthenticator", (), {})
@@ -49,6 +55,7 @@ if "core" not in sys.modules:
 if "core.authenticators" not in sys.modules:
     auth_module = types.ModuleType("core.authenticators")
     auth_module.CustomFirstUseAuthenticator = type("CustomFirstUseAuthenticator", (), {})
+    auth_module.GITHUB_USERNAME_PREFIX = "github:"
     sys.modules["core.authenticators"] = auth_module
 
 if "core.quota" not in sys.modules:

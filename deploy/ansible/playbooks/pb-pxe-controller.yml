@@ -72,8 +72,12 @@
     pxe_apt_mirror: "http://tw.archive.ubuntu.com/ubuntu"
 
     pxe_rootfs_packages:
-      - linux-image-oem-6.14
-      - linux-headers-oem-6.14
+      # Ubuntu 24.04 HWE kernel (7.0 series). The PXE role boots the newest
+      # /boot/vmlinuz-* in the rootfs, so rebuilding the rootfs picks up the
+      # current HWE ABI. Replace these with exact linux-image-<abi>-generic /
+      # linux-headers-<abi>-generic names to pin a validated kernel.
+      - linux-image-generic-hwe-24.04
+      - linux-headers-generic-hwe-24.04
       - initramfs-tools
       - linux-firmware
       - nfs-common
